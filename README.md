@@ -239,17 +239,27 @@ The share format is `bsvz.primitives.keyshares` (base58-encoded points + thresho
 | `storage.WalletStorageProvider` | Vtable interface for pluggable storage backends |
 | `storage.RemoteStorageClient` | JSON-RPC client for remote wallet storage servers |
 | `storage.LocalStorageClient` | In-memory local wallet storage (HashMap-backed; TEST/EPHEMERAL USE ONLY — all data lost on deinit/exit) |
-| `storage.SqliteStorageClient` | File-backed SQLite local storage (WAL mode, concurrent + crash-recovery capable; `internalizeAction` parses BEEF, verifies it — ancestor walk, chain-tracked merkle roots, script checks — then records outputs, marks spent inputs, upserts known_txs; strict by default, `trustUnverified` opt-out) |
+| `storage.SqliteStorageClient` | File-backed SQLite local storage (WAL mode, concurrent + crash-recovery capable; `internalizeAction` parses BEEF, verifies it — ancestor walk, chain-tracked merkle roots, script checks — then records the declared outputs, marks spent inputs, upserts known_txs; strict by default, `trustUnverified` opt-out) |
+| `storage.StorageServer` | JSON-RPC storage server over HTTP for remote clients, with BRC-103/104 per-request signature verification, signed responses, per-request nonce rotation and request-id replay protection |
+| `storage.args` | Typed views over storage JSON arguments (`ListOutputsArgs`, `ListActionsArgs`) shared by all backends |
+| `storage.results` | Typed zero-copy views over `listOutputs`/`listActions` results (`ListOutputsResult`, `ListActionsResult`) with owning `deinit` |
+| `storage.query` | Typed SQL builder (`Select`/`Update`/`Delete`) with bound values, conditions, ordering and pagination |
+| `storage.certificates` | BRC-100 certificate model (`Certificate`, `Field`) with JSON conversion, plus acquire/list/relinquish storage methods |
+| `services.brc29` | BRC-29 payment templates: shared one-time key derivation (sender/recipient) and P2PKH payment scripts |
+| `services.exchange_rate` | WhatsOnChain fiat rates (`ExchangeRateClient`) plus BRC-100 `getFiatExchangeRate`/`getFiatAmount` on the services interface |
+| `services.script_history` | WhatsOnChain script-hash history (`ScriptHistoryClient`): confirmed (paged) + unconfirmed entries, `scriptHashHex` helper, BRC-100 `getScriptHashHistory` |
+| `logging` | Structured logging on top of `std.log`: `logging.scoped(.monitor).info("pass", .{ .proofs = 2 })` renders `pass proofs=2` |
 | `keymanagement.PrivilegedKeyManager` | Derives a BRC-42 privileged key, splits it into Shamir shares (threshold reconstruction), and persists/recovers them via the active storage provider |
 | `keymanagement.PrivilegedKeyManager.encrypt` / `.decrypt` | Wallet-level AES-GCM encrypt/decrypt of arbitrary data under the privileged key (also on `Wallet.encrypt` / `Wallet.decrypt`) |
 | `keymanagement.splitShares` / `keymanagement.reconstructSecret` | Low-level Shamir split/reconstruct helpers over `bsvz.primitives.keyshares` |
 | `monitor.Monitor` / `monitor.Daemon` | Background transaction lifecycle: proof lookup, waiting-tx rebroadcast (attempt-capped), abandonment, and unfail recovery — one `runOnce` pass or a scheduled loop |
 | `services.WalletServices` | Vtable interface for blockchain network services |
-| `services.OneSatServices` | 1Sat API integration: Chaintracks, Arcade, BEEF, TXO |
+| `services.OneSatServices` | 1Sat API integration: Chaintracks, Arcade, BEEF, TXO (1Sat or WhatsOnChain backend) |
 | `services.ChaintracksClient` | Block header and chain height queries |
 | `services.ArcadeClient` | ARC transaction broadcasting and status |
 | `services.BeefClient` | BEEF retrieval, raw tx, and merkle proof lookups |
-| `services.TxoClient` | UTXO and transaction output queries |
+| `services.TxoClient` | 1Sat TXO / transaction output queries |
+| `services.WocTxoClient` | WhatsOnChain alternative TXO lookup (`/v1/bsv/{network}/tx/{txid}`); confirmed outpoints reported not-UTXO (no per-output spend in tx doc) |
 | `signer.CreateActionArgs` | Transaction creation parameters with outputs, inputs, labels, and options |
 | `signer.SignActionArgs` | Signing parameters with spend references and unlocking scripts |
 | `signer.extractSignableData` | Extract signable data from a create action result for offline signing |
@@ -320,6 +330,8 @@ const signed = try wallet.signAction(.{
 });
 
 // Queries
+// Result: { outputs: [{ id, vout, satoshis, spendable, tags, ... }], totalOutputs }
+// `tags` filters with ALL semantics; pagination applies after filtering.
 const outputs = try wallet.listOutputs(.{
     .basket = "default",
     .tags = &.{"payment"},
@@ -332,6 +344,9 @@ const actions = try wallet.listActions(.{
     .limit = 10,
     .offset = 0,
 });
+// outputs / actions own their JSON: release them with `deinit()` (typed
+// accessors: .outputs(), .totalOutputs(), .actions(), ...). Raw action results
+// (createAction/signAction/...) are released with wallet.freeResult(value).
 
 // Balance
 const balance = try wallet.getBalance(); // { .confirmed = 10000, .unconfirmed = 0 }
@@ -373,6 +388,10 @@ defer services.deinit();
 const height = try services.getHeight();
 const header = try services.getHeaderForHeight(allocator, height);
 const utxo = try services.getUtxoStatus(allocator, "txid_vout");
+
+// Alternative TXO backend (WhatsOnChain): confirmed outpoints are reported
+// not-UTXO because the tx doc has no per-output spend.
+services.setTxoBackend(.whats_on_chain);
 ```
 
 ### Monitor (background transaction lifecycle)
@@ -418,6 +437,9 @@ WALLET_STORAGE_URL=https://your-backend.example.com zig build test
 
 # Run with logging to see e2e details
 zig build test 2>&1 | head -50
+
+# Build and run the offline wallet demo
+zig build example
 ```
 
 ## Related SDKs
