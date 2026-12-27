@@ -9,8 +9,8 @@
             .hash = "bsvz-0.4.0-wvsL-ZHpJgB32QT9R4rizyfH196cO5MGACAWccpxGDF1",
         },
         .sqlite = .{
-            .url = "git+https://github.com/samooth/zig-sqlite#2124d42d817c47da5f033b61a9fa6c7643f598c4",
-            .hash = "sqlite-3.53.4-F2R_a_9DDwBktiEd3EBGtbAqXJ8SwBLUJPhdydz0XcUG",
+            .url = "git+https://github.com/samooth/zig-sqlite#v3.49.2",
+            .hash = "sqlite-3.49.2-F2R_a5tAEgCb-x-QWDhDb0xQd-47RLDwSFKaCQyjj3ws",
         },
     },
     .paths = .{
