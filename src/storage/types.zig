@@ -5,19 +5,21 @@ const std = @import("std");
 /// format), so each share is base64-encoded first; base64 is ASCII-safe and round-trips as a
 /// JSON string (unlike raw binary, which std.json would serialize as a byte array).
 pub fn serializeShares(allocator: std.mem.Allocator, shares: []const []const u8) ![]u8 {
-    const encs = try allocator.alloc([]u8, shares.len);
-    errdefer {
-        for (encs) |e| allocator.free(e);
-        allocator.free(encs);
+    // Encoded shares are temporary: the JSON text is the returned value, so
+    // release them (and the array holding them) on both success and error.
+    var encs: std.ArrayList([]u8) = .empty;
+    defer {
+        for (encs.items) |e| allocator.free(e);
+        encs.deinit(allocator);
     }
 
     var arr = std.json.Array.init(allocator);
     defer arr.deinit();
-    for (shares, 0..) |s, i| {
+    for (shares) |s| {
         const enc_len = std.base64.standard.Encoder.calcSize(s.len);
         const enc = try allocator.alloc(u8, enc_len);
+        try encs.append(allocator, enc);
         const enc_slice = std.base64.standard.Encoder.encode(enc, s);
-        encs[i] = enc;
         try arr.append(.{ .string = enc_slice });
     }
 

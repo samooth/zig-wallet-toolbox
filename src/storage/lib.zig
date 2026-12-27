@@ -1,4 +1,8 @@
 pub const types = @import("types.zig");
+pub const args = @import("args.zig");
+pub const results = @import("results.zig");
+pub const query = @import("query.zig");
+pub const certificates = @import("certificates.zig");
 pub const WalletStorageProvider = @import("interface.zig").WalletStorageProvider;
 pub const WalletStorageManager = @import("manager.zig").WalletStorageManager;
 pub const RemoteStorageClient = @import("remote.zig").RemoteStorageClient;

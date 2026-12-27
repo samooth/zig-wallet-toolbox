@@ -83,6 +83,21 @@ pub const WalletStorageManager = struct {
         return provider.loadKeyShares(allocator, auth);
     }
 
+    pub fn acquireCertificate(self: *WalletStorageManager, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        const provider = self.active orelse return error.NoActiveProvider;
+        return provider.acquireCertificate(allocator, auth, args);
+    }
+
+    pub fn listCertificates(self: *WalletStorageManager, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        const provider = self.active orelse return error.NoActiveProvider;
+        return provider.listCertificates(allocator, auth, args);
+    }
+
+    pub fn relinquishCertificate(self: *WalletStorageManager, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        const provider = self.active orelse return error.NoActiveProvider;
+        return provider.relinquishCertificate(allocator, auth, args);
+    }
+
     pub fn storageProvider(self: *WalletStorageManager) WalletStorageProvider {
         return WalletStorageProvider.init(self);
     }

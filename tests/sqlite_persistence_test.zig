@@ -10,6 +10,7 @@ const SqliteStorageClient = wtb.storage.SqliteStorageClient;
 const ListOutputsArgs = wtb.wallet.ListOutputsArgs;
 const ListActionsArgs = wtb.wallet.ListActionsArgs;
 const signer_types = wtb.signer.types;
+const funding = @import("funding.zig");
 
 fn deleteTestDb(test_db_path: []const u8) !void {
     var threaded = std.Io.Threaded.init(std.testing.allocator, .{ .environ = .empty });
@@ -57,6 +58,9 @@ test "SqliteStorageClient persistence - data survives reopen" {
         });
         defer wallet.deinit();
 
+        const funding_txid = try funding.fundOutputs(&storage_client, allocator, .{ .identity_key = &identity_key }, 1_000_000, 2);
+        defer allocator.free(funding_txid);
+
         const create_args = signer_types.CreateActionArgs{
             .description = "Test payment",
             .outputs = &.{
@@ -65,10 +69,10 @@ test "SqliteStorageClient persistence - data survives reopen" {
                     .satoshis = 10000,
                     .description = "Payment to Alice",
                     .basket = "default",
-                    .tags = &.{"payment", "test"},
+                    .tags = &.{ "payment", "test" },
                 },
             },
-            .labels = &.{"payment", "test"},
+            .labels = &.{ "payment", "test" },
             .options = .{
                 .no_send = true,
             },
@@ -87,10 +91,11 @@ test "SqliteStorageClient persistence - data survives reopen" {
         };
         try testing.expect(reference.len > 0);
 
-        const outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default" });
-        try testing.expect(outputs != .null);
+        var outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default" });
+        defer outputs.deinit();
+        try testing.expect(outputs.raw != .null);
 
-        const outputs_obj = outputs;
+        const outputs_obj = outputs.raw;
         if (outputs_obj == .object) {
             if (outputs_obj.object.get("outputs")) |outputs_val| {
                 if (outputs_val == .array) {
@@ -110,8 +115,9 @@ test "SqliteStorageClient persistence - data survives reopen" {
             }
         }
 
-        const actions = try wallet.listActions(ListActionsArgs{});
-        try testing.expect(actions != .null);
+        var actions = try wallet.listActions(ListActionsArgs{});
+        defer actions.deinit();
+        try testing.expect(actions.raw != .null);
 
         const identity = wallet.getPublicKey();
         try testing.expectEqualStrings(identity, identity_key[0..]);
@@ -150,10 +156,11 @@ test "SqliteStorageClient persistence - data survives reopen" {
         const identity = wallet.getPublicKey();
         try testing.expectEqualStrings(identity, identity_key[0..]);
 
-        const outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default" });
-        try testing.expect(outputs != .null);
+        var outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default" });
+        defer outputs.deinit();
+        try testing.expect(outputs.raw != .null);
 
-        const outputs_obj = outputs;
+        const outputs_obj = outputs.raw;
         if (outputs_obj == .object) {
             if (outputs_obj.object.get("outputs")) |outputs_val| {
                 if (outputs_val == .array) {
@@ -173,8 +180,9 @@ test "SqliteStorageClient persistence - data survives reopen" {
             }
         }
 
-        const actions = try wallet.listActions(ListActionsArgs{});
-        try testing.expect(actions != .null);
+        var actions = try wallet.listActions(ListActionsArgs{});
+        defer actions.deinit();
+        try testing.expect(actions.raw != .null);
     }
 
     try deleteTestDb(test_db_path);
@@ -209,6 +217,9 @@ test "SqliteStorageClient concurrent access" {
     });
     defer wallet.deinit();
 
+    const funding_txid = try funding.fundOutputs(&storage_client, allocator, .{ .identity_key = &identity_key }, 1_000_000, 10);
+    defer allocator.free(funding_txid);
+
     var refs: std.ArrayList([]const u8) = .empty;
     defer refs.deinit(allocator);
 
@@ -234,8 +245,9 @@ test "SqliteStorageClient concurrent access" {
 
     try testing.expectEqual(refs.items.len, 10);
 
-    const actions = try wallet.listActions(ListActionsArgs{ .limit = 20 });
-    try testing.expect(actions != .null);
+    var actions = try wallet.listActions(ListActionsArgs{ .limit = 20 });
+    defer actions.deinit();
+    try testing.expect(actions.raw != .null);
 
     try deleteTestDb(test_db_path);
 }
@@ -319,8 +331,9 @@ test "SqliteStorageClient WAL checkpoint" {
         });
         defer wallet.deinit();
 
-        const outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default", .limit = 10 });
-        try testing.expect(outputs != .null);
+        var outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default", .limit = 10 });
+        defer outputs.deinit();
+        try testing.expect(outputs.raw != .null);
     }
 
     try deleteTestDb(test_db_path);
@@ -398,8 +411,9 @@ test "SqliteStorageClient unclean shutdown recovery" {
         });
         defer wallet.deinit();
 
-        const outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default", .limit = 10 });
-        try testing.expect(outputs != .null);
+        var outputs = try wallet.listOutputs(ListOutputsArgs{ .basket = "default", .limit = 10 });
+        defer outputs.deinit();
+        try testing.expect(outputs.raw != .null);
     }
 
     try deleteTestDb(test_db_path);
@@ -446,11 +460,16 @@ test "SqliteStorageClient internalizeAction records outputs and known_tx" {
     defer allocator.free(beef_hex_buf);
     const beef_hex = try bsvz.primitives.hex.encodeLower(beef_bytes, beef_hex_buf);
 
-    // Build internalizeAction args: { tx: <beef hex>, outputs: [{basket: ...}] }
+    // Build internalizeAction args: BRC-100 outputs declare which tx outputs
+    // to internalize by index: { tx: <beef hex>, outputs: [{outputIndex, basket}] }
     var outputs_arr = std.json.Array.init(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
+    try out0.put(allocator, "outputIndex", .{ .integer = 0 });
     try out0.put(allocator, "basket", .{ .string = "default" });
     try outputs_arr.append(.{ .object = out0 });
+    var out1 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
+    try out1.put(allocator, "outputIndex", .{ .integer = 1 });
+    try outputs_arr.append(.{ .object = out1 });
     var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try args_obj.put(allocator, "tx", .{ .string = beef_hex });
     try args_obj.put(allocator, "trustUnverified", .{ .bool = true }); // storage-recording test; verification covered separately
@@ -543,6 +562,9 @@ test "listFailedActions spec-op: failed filtering + unfail transition" {
 
     const auth = wtb.storage.types.AuthId{ .identity_key = &identity_hex };
 
+    const funding_txid = try funding.fundOutputs(&storage_client, allocator, auth, 100_000, 2);
+    defer allocator.free(funding_txid);
+
     // Create two actions, then mark both 'failed' via SQL (as a monitor would).
     const create_args = signer_types.CreateActionArgs{
         .description = "will fail",
@@ -568,15 +590,20 @@ test "listFailedActions spec-op: failed filtering + unfail transition" {
     {
         var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         const plain = try storage_client.listActions(allocator, auth, .{ .object = args_obj });
+        defer storage_client.freeResult(allocator, plain);
         const actions = plain.object.get("actions").?.array.items;
-        try testing.expectEqual(@as(usize, 0), actions.len);
+        // The funding tx (unprocessed) may be listed; 'failed' rows must not.
+        for (actions) |action| {
+            try testing.expect(!std.mem.eql(u8, action.object.get("status").?.string, "failed"));
+        }
         args_obj.deinit(allocator);
     }
 
     // listFailedActions: both failed rows visible.
-    var failed_result = try wallet.listFailedActions(.{}, false);
     {
-        const actions = failed_result.object.get("actions").?.array.items;
+        var failed_result = try wallet.listFailedActions(.{}, false);
+        defer failed_result.deinit();
+        const actions = failed_result.raw.object.get("actions").?.array.items;
         try testing.expectEqual(@as(usize, 2), actions.len);
         for (actions) |a| {
             try testing.expectEqualStrings("failed", a.object.get("status").?.string);
@@ -596,9 +623,10 @@ test "listFailedActions spec-op: failed filtering + unfail transition" {
 
     // listFailedActions with unfail=true: rows reported as 'failed' on the wire,
     // persisted status transitions to 'unfail'.
-    failed_result = try wallet.listFailedActions(.{}, true);
     {
-        const actions = failed_result.object.get("actions").?.array.items;
+        var failed_result = try wallet.listFailedActions(.{}, true);
+        defer failed_result.deinit();
+        const actions = failed_result.raw.object.get("actions").?.array.items;
         try testing.expectEqual(@as(usize, 2), actions.len);
         for (actions) |a| {
             try testing.expectEqualStrings("failed", a.object.get("status").?.string);
@@ -670,16 +698,23 @@ test "relinquishOutput clears the output basket" {
     defer allocator.free(beef_hex_buf);
     const beef_hex = try bsvz.primitives.hex.encodeLower(beef_bytes, beef_hex_buf);
 
+    var outputs_arr = std.json.Array.init(allocator);
+    var out0 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
+    try out0.put(allocator, "outputIndex", .{ .integer = 0 });
+    try outputs_arr.append(.{ .object = out0 });
+    var out1 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
+    try out1.put(allocator, "outputIndex", .{ .integer = 1 });
+    try outputs_arr.append(.{ .object = out1 });
+
     var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try args_obj.put(allocator, "tx", .{ .string = beef_hex });
     try args_obj.put(allocator, "trustUnverified", .{ .bool = true }); // storage-recording test; verification covered separately
+    try args_obj.put(allocator, "outputs", .{ .array = outputs_arr });
     const auth = wtb.storage.types.AuthId{ .identity_key = &identity_hex };
     const result = try storage_client.internalizeAction(allocator, auth, .{ .object = args_obj });
-    // NOTE: mixed-ownership result (literal keys + one duped heap string):
-    // free the only heap allocation (the txid) — freeResult is meant for
-    // deep-copied (Remote) results.
+    // Results are fully owned by the allocator passed above.
+    defer storage_client.freeResult(allocator, result);
     const txid = result.object.get("txid").?.string;
-    defer allocator.free(@constCast(txid));
 
     // Relinquish output 0 from the default basket.
     const relinquished = try wallet.relinquishOutput("default", txid, 0);

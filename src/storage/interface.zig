@@ -18,6 +18,9 @@ pub const WalletStorageProvider = struct {
         relinquishOutput: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, basket: []const u8, txid: []const u8, vout: u32) anyerror!u64,
         storeKeyShares: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, shares: []const []const u8) anyerror!void,
         loadKeyShares: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId) anyerror![][]u8,
+        acquireCertificate: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value,
+        listCertificates: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value,
+        relinquishCertificate: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value,
         destroy: *const fn (ptr: *anyopaque) void,
     };
 
@@ -70,6 +73,21 @@ pub const WalletStorageProvider = struct {
 
     pub fn loadKeyShares(self: WalletStorageProvider, allocator: std.mem.Allocator, auth: types.AuthId) ![][]u8 {
         return self.vtable.loadKeyShares(self.ptr, allocator, auth);
+    }
+
+    /// Store a BRC-100 certificate (and its fields) for the authenticated user.
+    pub fn acquireCertificate(self: WalletStorageProvider, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        return self.vtable.acquireCertificate(self.ptr, allocator, auth, args);
+    }
+
+    /// List stored certificates, optionally filtered by certifier and type.
+    pub fn listCertificates(self: WalletStorageProvider, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        return self.vtable.listCertificates(self.ptr, allocator, auth, args);
+    }
+
+    /// Delete a certificate by (type, serial number, certifier).
+    pub fn relinquishCertificate(self: WalletStorageProvider, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
+        return self.vtable.relinquishCertificate(self.ptr, allocator, auth, args);
     }
 
     pub fn destroy(self: WalletStorageProvider) void {
@@ -127,6 +145,18 @@ pub const WalletStorageProvider = struct {
                 const self: Ptr = @ptrCast(@alignCast(p));
                 return self.loadKeyShares(allocator, auth);
             }
+            fn acquireCertificate(p: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.acquireCertificate(allocator, auth, args);
+            }
+            fn listCertificates(p: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.listCertificates(allocator, auth, args);
+            }
+            fn relinquishCertificate(p: *anyopaque, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) anyerror!std.json.Value {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.relinquishCertificate(allocator, auth, args);
+            }
             fn destroy(p: *anyopaque) void {
                 const self: Ptr = @ptrCast(@alignCast(p));
                 self.destroy();
@@ -147,6 +177,9 @@ pub const WalletStorageProvider = struct {
                 .relinquishOutput = impl.relinquishOutput,
                 .storeKeyShares = impl.storeKeyShares,
                 .loadKeyShares = impl.loadKeyShares,
+                .acquireCertificate = impl.acquireCertificate,
+                .listCertificates = impl.listCertificates,
+                .relinquishCertificate = impl.relinquishCertificate,
                 .destroy = impl.destroy,
             },
         };
