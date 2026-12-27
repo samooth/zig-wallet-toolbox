@@ -7,3 +7,6 @@ pub const txo = @import("txo.zig");
 pub const TxoClient = txo.TxoClient;
 pub const IndexedOutput = txo.IndexedOutput;
 pub const OneSatServices = @import("onesat.zig").OneSatServices;
+pub const brc29 = @import("brc29.zig");
+pub const exchange_rate = @import("exchange_rate.zig");
+pub const script_history = @import("script_history.zig");

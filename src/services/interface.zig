@@ -17,6 +17,9 @@ pub const WalletServices = struct {
         findChainTipHeader: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator) anyerror!types.BlockHeader,
         isValidRootForHeight: *const fn (ptr: *anyopaque, root: [32]u8, height: u32) anyerror!bool,
         nLockTimeIsFinal: *const fn (ptr: *anyopaque, n_lock_time: u32) anyerror!bool,
+        getFiatExchangeRate: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, currency: []const u8) anyerror!types.FiatExchangeRate,
+        getFiatAmount: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, satoshis: u64, currency: []const u8) anyerror!types.FiatAmount,
+        getScriptHashHistory: *const fn (ptr: *anyopaque, allocator: std.mem.Allocator, script_hash: []const u8) anyerror!types.ScriptHistory,
     };
 
     pub fn getMerklePath(self: WalletServices, allocator: std.mem.Allocator, txid: []const u8) !types.MerklePathResult {
@@ -61,6 +64,21 @@ pub const WalletServices = struct {
 
     pub fn nLockTimeIsFinal(self: WalletServices, n_lock_time: u32) !bool {
         return self.vtable.nLockTimeIsFinal(self.ptr, n_lock_time);
+    }
+
+    /// BRC-100: current fiat rate for `currency` (fiat per BSV).
+    pub fn getFiatExchangeRate(self: WalletServices, allocator: std.mem.Allocator, currency: []const u8) !types.FiatExchangeRate {
+        return self.vtable.getFiatExchangeRate(self.ptr, allocator, currency);
+    }
+
+    /// BRC-100: convert `satoshis` to fiat at the current rate.
+    pub fn getFiatAmount(self: WalletServices, allocator: std.mem.Allocator, satoshis: u64, currency: []const u8) !types.FiatAmount {
+        return self.vtable.getFiatAmount(self.ptr, allocator, satoshis, currency);
+    }
+
+    /// BRC-100: confirmed + unconfirmed transaction history for a script hash.
+    pub fn getScriptHashHistory(self: WalletServices, allocator: std.mem.Allocator, script_hash: []const u8) !types.ScriptHistory {
+        return self.vtable.getScriptHashHistory(self.ptr, allocator, script_hash);
     }
 
     pub fn init(ptr: anytype) WalletServices {
@@ -110,6 +128,18 @@ pub const WalletServices = struct {
                 const self: Ptr = @ptrCast(@alignCast(p));
                 return self.nLockTimeIsFinal(n_lock_time);
             }
+            fn getFiatExchangeRate(p: *anyopaque, allocator: std.mem.Allocator, currency: []const u8) anyerror!types.FiatExchangeRate {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.getFiatExchangeRate(allocator, currency);
+            }
+            fn getFiatAmount(p: *anyopaque, allocator: std.mem.Allocator, satoshis: u64, currency: []const u8) anyerror!types.FiatAmount {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.getFiatAmount(allocator, satoshis, currency);
+            }
+            fn getScriptHashHistory(p: *anyopaque, allocator: std.mem.Allocator, script_hash: []const u8) anyerror!types.ScriptHistory {
+                const self: Ptr = @ptrCast(@alignCast(p));
+                return self.getScriptHashHistory(allocator, script_hash);
+            }
         };
         return .{
             .ptr = ptr,
@@ -125,6 +155,9 @@ pub const WalletServices = struct {
                 .findChainTipHeader = impl.findChainTipHeader,
                 .isValidRootForHeight = impl.isValidRootForHeight,
                 .nLockTimeIsFinal = impl.nLockTimeIsFinal,
+                .getFiatExchangeRate = impl.getFiatExchangeRate,
+                .getFiatAmount = impl.getFiatAmount,
+                .getScriptHashHistory = impl.getScriptHashHistory,
             },
         };
     }

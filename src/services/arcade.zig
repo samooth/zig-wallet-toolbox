@@ -47,48 +47,56 @@ pub const ArcadeClient = struct {
             header_count += 1;
         }
 
-        const result = try http.postJson(self.allocator, self.io, url, beef, headers_buf[0..header_count]);
+        var result = try http.postJson(self.allocator, self.io, url, beef, headers_buf[0..header_count]);
+        defer result.deinit();
         // 200 = accepted/terminal, 202 = wait timed out (status is best-effort)
         if (result.status != .ok and result.status != .accepted) return error.HttpRequestFailed;
 
-        return parseStatusResponse(result.body);
+        return parseStatusResponse(self.allocator, result.body);
     }
 
-    fn parseStatusResponse(json: std.json.Value) !ArcadeStatusResponse {
+    /// Copy the parsed status response into allocator-owned memory: the JSON
+    /// response arena is released when this function returns.
+    fn parseStatusResponse(allocator: std.mem.Allocator, json: std.json.Value) !ArcadeStatusResponse {
         const obj = json.object;
 
-        return .{
-            .txid = if (obj.get("txid")) |v| switch (v) {
-                .string => |s| s,
-                else => null,
-            } else null,
+        var status = ArcadeStatusResponse{
+            .allocator = allocator,
+            .txid = null,
             .tx_status = parseArcadeStatus(obj.get("txStatus")),
             .block_height = if (obj.get("blockHeight")) |v| switch (v) {
-                .integer => |i| @intCast(i),
+                .integer => |i| if (i >= 0) @intCast(i) else null,
                 else => null,
             } else null,
-            .block_hash = if (obj.get("blockHash")) |v| switch (v) {
-                .string => |s| s,
-                else => null,
-            } else null,
-            .extra_info = if (obj.get("extraInfo")) |v| switch (v) {
-                .string => |s| s,
-                else => null,
-            } else null,
-            .competing_txs = if (obj.get("competingTxs")) |v| switch (v) {
-                .array => |arr| blk: {
-                    var txs: std.ArrayList([]const u8) = .empty;
-                    for (arr.items) |item| {
-                        switch (item) {
-                            .string => |s| try txs.append(std.heap.page_allocator, s),
-                            else => {},
-                        }
-                    }
-                    break :blk txs.items;
-                },
-                else => null,
-            } else null,
+            .block_hash = null,
+            .extra_info = null,
+            .competing_txs = null,
         };
+        errdefer status.deinit();
+
+        if (obj.get("txid")) |v| {
+            if (v == .string) status.txid = try allocator.dupe(u8, v.string);
+        }
+        if (obj.get("blockHash")) |v| {
+            if (v == .string) status.block_hash = try allocator.dupe(u8, v.string);
+        }
+        if (obj.get("extraInfo")) |v| {
+            if (v == .string) status.extra_info = try allocator.dupe(u8, v.string);
+        }
+        if (obj.get("competingTxs")) |v| {
+            if (v == .array) {
+                var txs: std.ArrayList([]const u8) = .empty;
+                errdefer {
+                    for (txs.items) |s| allocator.free(s);
+                    txs.deinit(allocator);
+                }
+                for (v.array.items) |item| {
+                    if (item == .string) try txs.append(allocator, try allocator.dupe(u8, item.string));
+                }
+                status.competing_txs = try txs.toOwnedSlice(allocator);
+            }
+        }
+        return status;
     }
 
     fn parseArcadeStatus(value: ?std.json.Value) types.ArcadeStatus {
@@ -114,10 +122,23 @@ pub const ArcadeClient = struct {
 };
 
 pub const ArcadeStatusResponse = struct {
+    allocator: std.mem.Allocator,
     txid: ?[]const u8,
     tx_status: types.ArcadeStatus,
     block_height: ?u32,
     block_hash: ?[]const u8,
     extra_info: ?[]const u8,
     competing_txs: ?[][]const u8,
+
+    /// Release the copied strings. All fields are owned by `allocator`.
+    pub fn deinit(self: *ArcadeStatusResponse) void {
+        if (self.txid) |s| self.allocator.free(s);
+        if (self.block_hash) |s| self.allocator.free(s);
+        if (self.extra_info) |s| self.allocator.free(s);
+        if (self.competing_txs) |txs| {
+            for (txs) |s| self.allocator.free(s);
+            self.allocator.free(txs);
+        }
+        self.* = undefined;
+    }
 };

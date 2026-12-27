@@ -151,4 +151,99 @@ pub const IndexedOutput = struct {
     block_height: ?u32,
     block_idx: ?u32,
     spend: ?[]const u8,
+
+    /// Release the strings allocated by `TxoClient.get`/`getBatch`.
+    pub fn deinit(self: IndexedOutput, allocator: std.mem.Allocator) void {
+        allocator.free(self.outpoint);
+        if (self.spend) |s| allocator.free(s);
+    }
+};
+
+/// Alternative TXO backend using WhatsOnChain's Blockchain Data API, per
+/// "WhatsOnChain integration (alternative to 1Sat TXO)".
+///
+/// One outpoint is resolved in two requests:
+///   1. `GET .../tx/<txid>` -> the tx is known; `block_height`/`status` decide mined/unmined.
+///   2. `GET .../tx/<txid>/outputs` is not documented, so the output value is taken from the
+///      same document's `vout[n].value` when present; otherwise `satoshis` stays null and the
+///      caller treats it as "known but insufficient detail" (never a fabricated UTXO).
+pub const WocTxoClient = struct {
+    host: []const u8 = "https://api.whatsonchain.com",
+    network: []const u8 = "main",
+    allocator: std.mem.Allocator,
+    io: std.Io,
+
+    pub fn init(allocator: std.mem.Allocator, io: std.Io, host: []const u8, network: []const u8) WocTxoClient {
+        return .{ .allocator = allocator, .io = io, .host = host, .network = network };
+    }
+
+    pub fn deinit(self: *WocTxoClient) void {
+        _ = self;
+    }
+
+    pub fn get(self: *WocTxoClient, outpoint: []const u8) !IndexedOutput {
+        // Accept both the 1Sat "txid_vout" and the generic "txid:vout" separators.
+        const sep = std.mem.indexOfScalar(u8, outpoint, ':') orelse std.mem.indexOfScalar(u8, outpoint, '_') orelse return error.InvalidOutpoint;
+        const txid = outpoint[0..sep];
+        const out_index = try std.fmt.parseInt(u32, outpoint[sep + 1 ..], 10);
+
+        const tx_json = try self.fetchTx(txid);
+        defer self.allocator.free(tx_json);
+
+        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, tx_json, .{}) catch return error.UnexpectedJsonType;
+        defer parsed.deinit();
+
+        const root = switch (parsed.value) {
+            .object => |o| o,
+            else => return error.UnexpectedJsonType,
+        };
+
+        const block_height: ?u32 = switch (root.get("block_height") orelse .null) {
+            .integer => |i| @intCast(i),
+            else => null,
+        };
+        const block_idx: ?u32 = switch (root.get("block_idx") orelse .null) {
+            .integer => |i| @intCast(i),
+            else => null,
+        };
+
+        // Outpoint value: `vout[n].value` in satoshis when the document carries it.
+        const satoshis: ?u64 = blk: {
+            const vouts = root.get("vout") orelse break :blk null;
+            if (vouts != .array) break :blk null;
+            for (vouts.array.items) |vout| {
+                if (vout != .object) continue;
+                if (vout.object.get("n")) |n| {
+                    if (n != .integer or n.integer != out_index) continue;
+                    break :blk switch (vout.object.get("value") orelse .null) {
+                        .integer => |i| @intCast(i),
+                        .float => |f| @intFromFloat(f),
+                        else => null,
+                    };
+                }
+            }
+            break :blk null;
+        };
+
+        // The tx document carries no per-output spend; a confirmed tx can never be
+        // a UTXO and an unconfirmed one is reported unspent (see OneSatServices).
+        return .{
+            .outpoint = try self.allocator.dupe(u8, outpoint),
+            .score = if (block_height) |h| @floatFromInt(h) else 0,
+            .satoshis = satoshis,
+            .block_height = block_height,
+            .block_idx = block_idx,
+            .spend = null,
+        };
+    }
+
+    fn fetchTx(self: *WocTxoClient, txid: []const u8) ![]u8 {
+        const url = try std.fmt.allocPrint(self.allocator, "{s}/v1/bsv/{s}/tx/{s}", .{ self.host, self.network, txid });
+        defer self.allocator.free(url);
+
+        var result = try http.getJson(self.allocator, self.io, url, &.{});
+        defer result.deinit();
+        if (result.status != .ok) return error.HttpRequestFailed;
+        return self.allocator.dupe(u8, result.raw);
+    }
 };
