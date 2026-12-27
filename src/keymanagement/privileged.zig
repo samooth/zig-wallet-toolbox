@@ -191,7 +191,7 @@ pub const PrivilegedKeyManager = struct {
     pub fn encrypt(self: *const PrivilegedKeyManager, allocator: std.mem.Allocator, plaintext: []const u8) ![]u8 {
         const pk = try self.derivePrivilegedKey();
         const key_bytes = pk.toBytes();
-        const sk = symmetric.SymmetricKey.newFromBytes(&key_bytes);
+        const sk = try symmetric.SymmetricKey.newFromBytes(&key_bytes);
         return sk.encrypt(allocator, plaintext);
     }
 
@@ -200,7 +200,7 @@ pub const PrivilegedKeyManager = struct {
     pub fn decrypt(self: *const PrivilegedKeyManager, allocator: std.mem.Allocator, ciphertext: []const u8) ![]u8 {
         const pk = try self.derivePrivilegedKey();
         const key_bytes = pk.toBytes();
-        const sk = symmetric.SymmetricKey.newFromBytes(&key_bytes);
+        const sk = try symmetric.SymmetricKey.newFromBytes(&key_bytes);
         return sk.decrypt(allocator, ciphertext);
     }
 };

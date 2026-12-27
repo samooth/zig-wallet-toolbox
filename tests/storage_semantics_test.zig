@@ -61,7 +61,7 @@ fn internalizeDummy(
         },
         .lock_time = 0,
     };
-    const beef_bytes = try bsvz.transaction.beef.atomicBeefFromTransaction(allocator, &tx);
+    const beef_bytes = try bsvz.transaction.beef.atomicBeefFromTransactionWithOptions(allocator, &tx, .{ .allow_partial = true });
     defer allocator.free(beef_bytes);
     const beef_hex_buf = try allocator.alloc(u8, beef_bytes.len * 2);
     defer allocator.free(beef_hex_buf);

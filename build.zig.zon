@@ -5,8 +5,8 @@
     .fingerprint = 0xf125ec13a2d567c9,
     .dependencies = .{
         .bsvz = .{
-            .url = "git+https://github.com/samooth/bsvz#1712e38e0eb1a215f215ca59364340b28c854e05",
-            .hash = "bsvz-0.1.0-wvsL-dviFQDU2Al1QQBlT1s8lDJPmNDXLWdg1-1Q4fBw",
+            .url = "git+https://github.com/samooth/bsvz#v0.4.0",
+            .hash = "bsvz-0.4.0-wvsL-ZHpJgB32QT9R4rizyfH196cO5MGACAWccpxGDF1",
         },
         .sqlite = .{
             .url = "git+https://github.com/samooth/zig-sqlite#2124d42d817c47da5f033b61a9fa6c7643f598c4",
