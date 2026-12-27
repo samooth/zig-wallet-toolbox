@@ -71,4 +71,22 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_lib_unit_tests.step);
     test_step.dependOn(&run_integration_tests.step);
+
+    // Examples: `zig build example` builds and runs the offline wallet demo.
+    const example_module = b.createModule(.{
+        .root_source_file = b.path("examples/wallet_demo.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    example_module.addImport("zig-wallet-toolbox", root_module);
+    example_module.addImport("bsvz", bsvz_module);
+    example_module.addImport("sqlite", sqlite_module);
+
+    const example_exe = b.addExecutable(.{
+        .name = "wallet-demo",
+        .root_module = example_module,
+    });
+    const run_example = b.addRunArtifact(example_exe);
+    const example_step = b.step("example", "Build and run the wallet demo example");
+    example_step.dependOn(&run_example.step);
 }

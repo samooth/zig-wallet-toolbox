@@ -5,6 +5,8 @@ pub const services = @import("services/lib.zig");
 pub const signer = @import("signer/lib.zig");
 pub const storage = @import("storage/lib.zig");
 pub const util = @import("util.zig");
+pub const random = @import("random.zig");
+pub const logging = @import("logging.zig");
 pub const wallet = @import("wallet.zig");
 pub const keymanagement = @import("keymanagement/privileged.zig");
 

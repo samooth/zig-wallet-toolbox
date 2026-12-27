@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const toolbox = @import("zig-wallet-toolbox");
+const util = toolbox.util;
 const bsvz = toolbox.bsvz;
 const ec = bsvz.primitives.ec;
 const hex = bsvz.primitives.hex;
@@ -16,6 +17,8 @@ const signer_types = toolbox.signer.types;
 const storage = toolbox.storage;
 const services = toolbox.services;
 const auth = toolbox.auth;
+
+const log = toolbox.logging.scoped(.c_api);
 
 const alloc = std.heap.page_allocator;
 
@@ -376,6 +379,7 @@ export fn bsvwallet_create_action(
         .options = options,
     }) catch return ERR_WALLET;
 
+    defer result.deinit(alloc);
     return jsonStringify(result.raw, out_buf, out_len);
 }
 
@@ -471,6 +475,7 @@ export fn bsvwallet_sign_action(
         .options = options,
     }) catch return ERR_WALLET;
 
+    defer result.deinit(alloc);
     return jsonStringify(result.raw, out_buf, out_len);
 }
 
@@ -511,18 +516,19 @@ export fn bsvwallet_list_outputs(
         }
     }
 
-    const result = wh.*.wallet.listOutputs(.{
+    var result = wh.*.wallet.listOutputs(.{
         .basket = basket,
         .limit = limit,
         .offset = offset,
     }) catch |err| {
-        std.log.err("bsvwallet_list_outputs: {s}", .{@errorName(err)});
+        log.err("bsvwallet_list_outputs failed", .{ .err = @errorName(err) });
         if (basket_owned) |b| alloc.free(b);
         return ERR_WALLET;
     };
     if (basket_owned) |b| alloc.free(b);
+    defer result.deinit();
 
-    return jsonStringify(result, out_buf, out_len);
+    return jsonStringify(result.raw, out_buf, out_len);
 }
 
 /// List wallet actions. args_json is optional JSON.
@@ -553,12 +559,13 @@ export fn bsvwallet_list_actions(
         }
     }
 
-    const result = wh.*.wallet.listActions(.{
+    var result = wh.*.wallet.listActions(.{
         .limit = limit,
         .offset = offset,
     }) catch return ERR_WALLET;
+    defer result.deinit();
 
-    return jsonStringify(result, out_buf, out_len);
+    return jsonStringify(result.raw, out_buf, out_len);
 }
 
 /// Create a DER signature over data. out_sig must be >= 72 bytes.
@@ -877,6 +884,7 @@ export fn bsvwallet_create_action_remote(
         .options = options,
     }) catch return ERR_WALLET;
 
+    defer result.deinit(alloc);
     return jsonStringify(result.raw, out_buf, out_buf_len);
 }
 
@@ -982,6 +990,7 @@ export fn bsvwallet_sign_action_remote(
         .options = options,
     }) catch return ERR_WALLET;
 
+    defer result.deinit(alloc);
     return jsonStringify(result.raw, out_buf, out_buf_len);
 }
 
@@ -1040,21 +1049,21 @@ export fn bsvwallet_inscribe_remote(
 
     // OP_FALSE OP_IF
     script_builder.appendOpcodes(&script_buf, alloc, &.{
-        @intFromEnum(Opcode.OP_0),
-        @intFromEnum(Opcode.OP_IF),
+        util.enumToInt(Opcode.OP_0),
+        util.enumToInt(Opcode.OP_IF),
     }) catch return ERR_ALLOC;
 
     // Push "ord" marker
     script_builder.appendPushData(&script_buf, alloc, &.{ 0x6f, 0x72, 0x64 }) catch return ERR_ALLOC;
 
     // OP_1 (content type field)
-    script_builder.appendOpcodes(&script_buf, alloc, &.{@intFromEnum(Opcode.OP_1)}) catch return ERR_ALLOC;
+    script_builder.appendOpcodes(&script_buf, alloc, &.{util.enumToInt(Opcode.OP_1)}) catch return ERR_ALLOC;
 
     // Push content type
     script_builder.appendPushData(&script_buf, alloc, ct_slice) catch return ERR_ALLOC;
 
     // OP_0 (content field)
-    script_builder.appendOpcodes(&script_buf, alloc, &.{@intFromEnum(Opcode.OP_0)}) catch return ERR_ALLOC;
+    script_builder.appendOpcodes(&script_buf, alloc, &.{util.enumToInt(Opcode.OP_0)}) catch return ERR_ALLOC;
 
     // Push content (split into 520-byte chunks if needed)
     const MAX_PUSH: usize = 520;
@@ -1070,7 +1079,7 @@ export fn bsvwallet_inscribe_remote(
     }
 
     // OP_ENDIF
-    script_builder.appendOpcodes(&script_buf, alloc, &.{@intFromEnum(Opcode.OP_ENDIF)}) catch return ERR_ALLOC;
+    script_builder.appendOpcodes(&script_buf, alloc, &.{util.enumToInt(Opcode.OP_ENDIF)}) catch return ERR_ALLOC;
 
     // Hex-encode the locking script
     const script_hex = alloc.alloc(u8, script_buf.items.len * 2) catch return ERR_ALLOC;
@@ -1101,5 +1110,6 @@ export fn bsvwallet_inscribe_remote(
         .labels = labels_slice,
     }) catch return ERR_WALLET;
 
+    defer result.deinit(alloc);
     return jsonStringify(result.raw, out_buf, out_buf_len);
 }
