@@ -1203,7 +1203,7 @@ pub const SqliteStorageClient = struct {
             if (svc_ptr == null) return error.VerificationUnavailable;
 
             const tracker = chain_tracker.ChaintracksChainTracker.init(self.allocator, svc_ptr.?);
-            const beef_ok = bsvz.spv.verifyBeef(self.allocator, &parsed.beef, target_txid, tracker, null) catch |err| switch (err) {
+            const beef_ok = bsvz.spv.verifyBeef(self.allocator, &parsed.beef, target_txid, tracker, null, .{ .height = 900_000, .median_time_past = 1_700_000_000 }) catch |err| switch (err) {
                 error.InvalidBeef, error.MissingTransaction => return error.InvalidBeef,
                 else => return error.VerificationFailed,
             };
