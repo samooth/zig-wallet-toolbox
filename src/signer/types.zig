@@ -1,4 +1,5 @@
 const std = @import("std");
+const util = @import("../util.zig");
 
 // --- CreateAction ---
 
@@ -12,20 +13,20 @@ pub const CreateActionArgs = struct {
     pub fn toJson(self: CreateActionArgs, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "description", .{ .string = self.description });
+        try util.jsonPut(&obj, allocator, "description", .{ .string = self.description });
 
         var outputs_arr = std.json.Array.init(allocator);
         for (self.outputs) |output| {
             try outputs_arr.append(try output.toJson(allocator));
         }
-        try obj.put(allocator, "outputs", .{ .array = outputs_arr });
+        try util.jsonPut(&obj, allocator, "outputs", .{ .array = outputs_arr });
 
         if (self.inputs) |inputs| {
             var inputs_arr = std.json.Array.init(allocator);
             for (inputs) |input| {
                 try inputs_arr.append(try input.toJson(allocator));
             }
-            try obj.put(allocator, "inputs", .{ .array = inputs_arr });
+            try util.jsonPut(&obj, allocator, "inputs", .{ .array = inputs_arr });
         }
 
         if (self.labels) |labels| {
@@ -33,10 +34,10 @@ pub const CreateActionArgs = struct {
             for (labels) |label| {
                 try labels_arr.append(.{ .string = label });
             }
-            try obj.put(allocator, "labels", .{ .array = labels_arr });
+            try util.jsonPut(&obj, allocator, "labels", .{ .array = labels_arr });
         }
 
-        try obj.put(allocator, "options", try self.options.toJson(allocator));
+        try util.jsonPut(&obj, allocator, "options", try self.options.toJson(allocator));
 
         return .{ .object = obj };
     }
@@ -52,21 +53,21 @@ pub const ActionOutput = struct {
     pub fn toJson(self: ActionOutput, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "lockingScript", .{ .string = self.locking_script });
-        try obj.put(allocator, "satoshis", .{ .integer = @intCast(self.satoshis) });
+        try util.jsonPut(&obj, allocator, "lockingScript", .{ .string = self.locking_script });
+        try util.jsonPut(&obj, allocator, "satoshis", .{ .integer = @intCast(self.satoshis) });
 
         if (self.description) |desc| {
-            try obj.put(allocator, "description", .{ .string = desc });
+            try util.jsonPut(&obj, allocator, "description", .{ .string = desc });
         }
         if (self.basket) |basket| {
-            try obj.put(allocator, "basket", .{ .string = basket });
+            try util.jsonPut(&obj, allocator, "basket", .{ .string = basket });
         }
         if (self.tags) |tags| {
             var tags_arr = std.json.Array.init(allocator);
             for (tags) |tag| {
                 try tags_arr.append(.{ .string = tag });
             }
-            try obj.put(allocator, "tags", .{ .array = tags_arr });
+            try util.jsonPut(&obj, allocator, "tags", .{ .array = tags_arr });
         }
 
         return .{ .object = obj };
@@ -83,19 +84,19 @@ pub const ActionInput = struct {
     pub fn toJson(self: ActionInput, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "outpoint", .{ .string = self.outpoint });
+        try util.jsonPut(&obj, allocator, "outpoint", .{ .string = self.outpoint });
 
         if (self.unlocking_script) |script| {
-            try obj.put(allocator, "unlockingScript", .{ .string = script });
+            try util.jsonPut(&obj, allocator, "unlockingScript", .{ .string = script });
         }
         if (self.unlocking_script_length) |len| {
-            try obj.put(allocator, "unlockingScriptLength", .{ .integer = @intCast(len) });
+            try util.jsonPut(&obj, allocator, "unlockingScriptLength", .{ .integer = @intCast(len) });
         }
         if (self.input_description) |desc| {
-            try obj.put(allocator, "inputDescription", .{ .string = desc });
+            try util.jsonPut(&obj, allocator, "inputDescription", .{ .string = desc });
         }
         if (self.sequence_number) |seq| {
-            try obj.put(allocator, "sequenceNumber", .{ .integer = @intCast(seq) });
+            try util.jsonPut(&obj, allocator, "sequenceNumber", .{ .integer = @intCast(seq) });
         }
 
         return .{ .object = obj };
@@ -109,26 +110,32 @@ pub const CreateActionOptions = struct {
     return_txid_only: bool = false,
     randomize_outputs: bool = true,
     change_basket: ?[]const u8 = null,
+    /// Local extension: hex locking script for the change output. When null
+    /// the change returns to the first selected input's script.
+    change_locking_script: ?[]const u8 = null,
     send_with: ?[]const []const u8 = null,
 
     pub fn toJson(self: CreateActionOptions, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "noSend", .{ .bool = self.no_send });
-        try obj.put(allocator, "signAndProcess", .{ .bool = self.sign_and_process });
-        try obj.put(allocator, "acceptDelayedBroadcast", .{ .bool = self.accept_delayed_broadcast });
-        try obj.put(allocator, "returnTXIDOnly", .{ .bool = self.return_txid_only });
-        try obj.put(allocator, "randomizeOutputs", .{ .bool = self.randomize_outputs });
+        try util.jsonPut(&obj, allocator, "noSend", .{ .bool = self.no_send });
+        try util.jsonPut(&obj, allocator, "signAndProcess", .{ .bool = self.sign_and_process });
+        try util.jsonPut(&obj, allocator, "acceptDelayedBroadcast", .{ .bool = self.accept_delayed_broadcast });
+        try util.jsonPut(&obj, allocator, "returnTXIDOnly", .{ .bool = self.return_txid_only });
+        try util.jsonPut(&obj, allocator, "randomizeOutputs", .{ .bool = self.randomize_outputs });
 
         if (self.change_basket) |basket| {
-            try obj.put(allocator, "changeBasket", .{ .string = basket });
+            try util.jsonPut(&obj, allocator, "changeBasket", .{ .string = basket });
+        }
+        if (self.change_locking_script) |script| {
+            try util.jsonPut(&obj, allocator, "changeLockingScript", .{ .string = script });
         }
         if (self.send_with) |send_with| {
             var arr = std.json.Array.init(allocator);
             for (send_with) |txid| {
                 try arr.append(.{ .string = txid });
             }
-            try obj.put(allocator, "sendWith", .{ .array = arr });
+            try util.jsonPut(&obj, allocator, "sendWith", .{ .array = arr });
         }
 
         return .{ .object = obj };
@@ -137,6 +144,12 @@ pub const CreateActionOptions = struct {
 
 pub const CreateActionResult = struct {
     raw: std.json.Value,
+
+    /// Release the owned JSON result with the allocator that produced it
+    /// (the wallet's allocator when returned by `Wallet.createAction`).
+    pub fn deinit(self: CreateActionResult, allocator: std.mem.Allocator) void {
+        util.freeJsonValue(allocator, self.raw);
+    }
 
     pub fn getTxid(self: CreateActionResult) ?[]const u8 {
         return switch (self.raw) {
@@ -201,16 +214,16 @@ pub const SignActionArgs = struct {
     pub fn toJson(self: SignActionArgs, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "reference", .{ .string = self.reference });
+        try util.jsonPut(&obj, allocator, "reference", .{ .string = self.reference });
 
         var spends_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         for (self.spends) |spend| {
             const key = try std.fmt.allocPrint(allocator, "{d}", .{spend.input_index});
             try spends_obj.put(allocator, key, try spend.toJson(allocator));
         }
-        try obj.put(allocator, "spends", .{ .object = spends_obj });
+        try util.jsonPut(&obj, allocator, "spends", .{ .object = spends_obj });
 
-        try obj.put(allocator, "options", try self.options.toJson(allocator));
+        try util.jsonPut(&obj, allocator, "options", try self.options.toJson(allocator));
 
         return .{ .object = obj };
     }
@@ -224,10 +237,10 @@ pub const SignActionSpend = struct {
     pub fn toJson(self: SignActionSpend, allocator: std.mem.Allocator) !std.json.Value {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
-        try obj.put(allocator, "unlockingScript", .{ .string = self.unlocking_script });
+        try util.jsonPut(&obj, allocator, "unlockingScript", .{ .string = self.unlocking_script });
 
         if (self.sequence_number) |seq| {
-            try obj.put(allocator, "sequenceNumber", .{ .integer = @intCast(seq) });
+            try util.jsonPut(&obj, allocator, "sequenceNumber", .{ .integer = @intCast(seq) });
         }
 
         return .{ .object = obj };
@@ -244,20 +257,20 @@ pub const SignActionOptions = struct {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
 
         if (self.accept_delayed_broadcast) |v| {
-            try obj.put(allocator, "acceptDelayedBroadcast", .{ .bool = v });
+            try util.jsonPut(&obj, allocator, "acceptDelayedBroadcast", .{ .bool = v });
         }
         if (self.return_txid_only) |v| {
-            try obj.put(allocator, "returnTXIDOnly", .{ .bool = v });
+            try util.jsonPut(&obj, allocator, "returnTXIDOnly", .{ .bool = v });
         }
         if (self.no_send) |v| {
-            try obj.put(allocator, "noSend", .{ .bool = v });
+            try util.jsonPut(&obj, allocator, "noSend", .{ .bool = v });
         }
         if (self.send_with) |send_with| {
             var arr = std.json.Array.init(allocator);
             for (send_with) |txid| {
                 try arr.append(.{ .string = txid });
             }
-            try obj.put(allocator, "sendWith", .{ .array = arr });
+            try util.jsonPut(&obj, allocator, "sendWith", .{ .array = arr });
         }
 
         return .{ .object = obj };
@@ -266,6 +279,11 @@ pub const SignActionOptions = struct {
 
 pub const SignActionResult = struct {
     raw: std.json.Value,
+
+    /// Release the owned JSON result with the allocator that produced it.
+    pub fn deinit(self: SignActionResult, allocator: std.mem.Allocator) void {
+        util.freeJsonValue(allocator, self.raw);
+    }
 
     pub fn getTxid(self: SignActionResult) ?[]const u8 {
         return switch (self.raw) {

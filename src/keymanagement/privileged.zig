@@ -79,7 +79,7 @@ pub fn splitShares(allocator: std.mem.Allocator, secret: [32]u8, total: usize, t
     // Defining points: (0, secret) plus (threshold-1) points with fixed distinct x in
     // [total+1, total+threshold-1] and random y. The random y's make the polynomial random.
     var defining = try allocator.alloc(keyshares.Point, threshold);
-    errdefer allocator.free(defining);
+    defer allocator.free(defining);
 
     defining[0] = keyshares.Point.new(0, s);
     var i: usize = 1;

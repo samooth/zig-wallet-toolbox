@@ -7,13 +7,15 @@ const hex = bsvz.primitives.hex;
 const sig_mod = bsvz.crypto.signature;
 const sqlite = @import("sqlite");
 
-const json_rpc = @import("../http/json_rpc.zig");
+const util = @import("../util.zig");
 const nonce_mod = @import("../auth/nonce.zig");
 const message_mod = @import("../auth/message.zig");
+const payload_mod = @import("../auth/payload.zig");
+const peer_mod = @import("../auth/peer.zig");
 const SqliteStorageClient = @import("sqlite.zig").SqliteStorageClient;
 const types = @import("types.zig");
 
-const log = std.log.scoped(.storage_server);
+const log = @import("../logging.zig").scoped(.storage_server);
 
 const auth_version = "0.1";
 const auth_protocol_name = "auth message signature";
@@ -34,17 +36,24 @@ const auth_security_level: u8 = 2;
 ///                                internalizeAction, relinquishOutput,
 ///                                storeKeyShares, loadKeyShares
 ///
-/// Auth model: the handshake establishes the server identity; general
-/// requests carry x-bsv-auth-* headers. This v1 verifies the handshake
-/// signature and session nonces; per-request payload signature verification
-/// requires the client identity key which the general headers carry
-/// (identity-key echo is validated against the established session).
+/// Auth model (BRC-103/104): the handshake establishes the session and the
+/// server identity. Every general request must carry x-bsv-auth-* headers;
+/// the server rebuilds the signed payload (method, path, query, filtered
+/// headers, body, request id), verifies the DER signature against the BRC-42
+/// child key derived from its own private key and the client identity, checks
+/// the peer nonce, and rejects replayed request ids. Every authenticated
+/// response is signed too, and the server rotates its nonce per request: the
+/// client adopts it for the next `yourNonce` (a stale nonce answers 401 and
+/// the client re-handshakes once).
 pub const StorageServer = struct {
     allocator: std.mem.Allocator,
     storage: *SqliteStorageClient,
     private_key: ec.PrivateKey,
     identity_key_hex: [66]u8,
     /// Sessions established via handshake, keyed by client identity key hex.
+    /// v1 keeps one active session per identity: a client identity that
+    /// re-handshakes replaces its nonces (concurrent connections sharing an
+    /// identity would rotate against each other).
     sessions: std.StringHashMap(Session),
     listener: ?std.Io.net.Server = null,
     next_rpc_id: u32 = 1,
@@ -61,6 +70,39 @@ pub const StorageServer = struct {
         server_nonce: []u8, // owned (base64)
         client_nonce: []u8, // owned (base64)
         created_at: i64,
+        /// Bounded ring of recently accepted request ids (replay protection).
+        request_ids: [16][32]u8 = undefined,
+        request_id_count: usize = 0,
+        request_id_next: usize = 0,
+
+        /// Returns false when `id` was already accepted by this session.
+        fn recordRequestId(self: *Session, id: [32]u8) bool {
+            for (self.request_ids[0..self.request_id_count]) |seen| {
+                if (std.mem.eql(u8, &seen, &id)) return false;
+            }
+            self.request_ids[self.request_id_next] = id;
+            self.request_id_next = (self.request_id_next + 1) % self.request_ids.len;
+            if (self.request_id_count < self.request_ids.len) self.request_id_count += 1;
+            return true;
+        }
+    };
+
+    const AuthFields = struct {
+        identity: ?[]const u8,
+        nonce: ?[]const u8,
+        your_nonce: ?[]const u8,
+        signature: ?[]const u8,
+        request_id: ?[]const u8,
+    };
+
+    /// Outcome of a successful request authentication. All slices are
+    /// request-arena owned and valid until the request is answered.
+    const VerifiedRequest = struct {
+        client_identity: []const u8,
+        client_nonce: []const u8,
+        server_next_nonce: []const u8,
+        request_id: [payload_mod.request_id_len]u8,
+        request_id_b64: []const u8,
     };
 
     pub fn init(allocator: std.mem.Allocator, storage: *SqliteStorageClient, private_key: ec.PrivateKey) StorageServer {
@@ -109,7 +151,7 @@ pub const StorageServer = struct {
                 error.SocketNotListening => return,
                 error.WouldBlock => continue,
                 else => {
-                    log.warn("accept failed: {s}", .{@errorName(err)});
+                    log.warn("accept failed", .{ .err = @errorName(err) });
                     continue;
                 },
             };
@@ -160,7 +202,7 @@ pub const StorageServer = struct {
         while (http_server.receiveHead()) |request_val| {
             var request = request_val;
             self.handleRequest(&request) catch |err| {
-                log.warn("request handling failed: {s}", .{@errorName(err)});
+                log.warn("request handling failed", .{ .err = @errorName(err) });
                 return;
             };
         } else |_| {
@@ -254,6 +296,15 @@ pub const StorageServer = struct {
         const response_json = try response.toJson(self.allocator);
         defer self.allocator.free(response_json);
 
+        // Register the session so subsequent general requests can be
+        // authenticated against these nonces.
+        {
+            const io = self.io orelse return error.InternalError;
+            self.dispatch_mutex.lock(io) catch return error.InternalError;
+            defer self.dispatch_mutex.unlock(io);
+            try self.putSession(client_identity, client_nonce, server_nonce);
+        }
+
         try request.respond(response_json, .{
             .status = .ok,
             .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
@@ -263,21 +314,84 @@ pub const StorageServer = struct {
     // ---------------- JSON-RPC dispatch ----------------
 
     fn handleRpc(self: *StorageServer, request: *std.http.Server.Request) !void {
+        // Per-request arena: auth material, parsed JSON and storage results
+        // are all released at the end of the request, so nothing escapes and
+        // mixed literal/borrowed JSON values are safe to keep alive.
+        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+
+        // Copy head data before the body stream invalidates request.head.
+        const target = try arena.dupe(u8, request.head.target);
+        const http_method = request.head.method;
+
+        var headers: std.ArrayList(payload_mod.Header) = .empty;
+        var auth = AuthFields{
+            .identity = null,
+            .nonce = null,
+            .your_nonce = null,
+            .signature = null,
+            .request_id = null,
+        };
+        var hit = request.iterateHeaders();
+        while (hit.next()) |h| {
+            const name = try lowerDup(arena, h.name);
+            const value = try arena.dupe(u8, h.value);
+            try headers.append(arena, .{ .name = name, .value = value });
+            if (std.mem.eql(u8, name, "x-bsv-auth-identity-key")) {
+                auth.identity = value;
+            } else if (std.mem.eql(u8, name, "x-bsv-auth-nonce")) {
+                auth.nonce = value;
+            } else if (std.mem.eql(u8, name, "x-bsv-auth-your-nonce")) {
+                auth.your_nonce = value;
+            } else if (std.mem.eql(u8, name, "x-bsv-auth-signature")) {
+                auth.signature = value;
+            } else if (std.mem.eql(u8, name, "x-bsv-auth-request-id")) {
+                auth.request_id = value;
+            }
+        }
+
         var body_buf: [4 * 1024 * 1024]u8 = undefined;
         const body = try request.readerExpectContinue(&body_buf);
-        const raw = try body.allocRemaining(self.allocator, .limited(4 * 1024 * 1024));
-        defer self.allocator.free(raw);
+        const raw = try body.allocRemaining(arena, .limited(4 * 1024 * 1024));
 
-        // Single parse; the arena lives through dispatch, then the result is
-        // deep-copied into the response (arena freed before responding).
-        var scan = std.json.parseFromSlice(std.json.Value, self.allocator, raw, .{}) catch {
-            try self.respondRpcError(request, 0, -32700, "parse error");
+        const io = self.io orelse return error.InternalError;
+        self.dispatch_mutex.lock(io) catch return error.InternalError;
+        defer self.dispatch_mutex.unlock(io);
+
+        // BRC-103/104: authenticate each request before touching storage.
+        const verified = self.verifyRequestAuth(arena, http_method, target, headers.items, auth, if (raw.len == 0) null else raw) catch |err| {
+            log.warn("request authentication failed", .{ .err = @errorName(err) });
+            try request.respond("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"Unauthorized\"},\"id\":0}", .{
+                .status = .unauthorized,
+                .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+            });
+            return;
+        };
+
+        // Authenticated: every answer (success or RPC-level error) is signed
+        // and carries the server's next nonce.
+        var out = std.Io.Writer.Allocating.init(self.allocator);
+        defer out.deinit();
+        self.writeRpcResponse(arena, raw, &out.writer) catch |err| {
+            out.clearRetainingCapacity();
+            out.writer.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32000,\"message\":\"{s}\"}},\"id\":0}}", .{@errorName(err)}) catch {};
+        };
+
+        try self.respondSigned(request, verified, out.written());
+    }
+
+    /// Parse and dispatch one JSON-RPC request, writing the response object.
+    /// RPC-level failures become JSON-RPC error objects (still signed by the
+    /// caller), not transport errors.
+    fn writeRpcResponse(self: *StorageServer, arena: std.mem.Allocator, raw: []const u8, w: *std.Io.Writer) !void {
+        const scan = std.json.parseFromSlice(std.json.Value, arena, raw, .{}) catch {
+            try w.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32700,\"message\":\"parse error\"}},\"id\":0}}", .{});
             return;
         };
 
         const obj = if (scan.value == .object) scan.value.object else {
-            scan.deinit();
-            try self.respondRpcError(request, 0, -32600, "invalid request");
+            try w.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32600,\"message\":\"invalid request\"}},\"id\":0}}", .{});
             return;
         };
 
@@ -294,58 +408,178 @@ pub const StorageServer = struct {
             if (v != .string) break :blk null;
             break :blk v.string;
         } orelse {
-            scan.deinit();
-            try self.respondRpcError(request, id, -32600, "missing method");
+            try w.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32600,\"message\":\"missing method\"}},\"id\":{d}}}", .{id});
             return;
         };
 
         const params: std.json.Value = obj.get("params") orelse .{ .null = {} };
 
-        // Dispatch against the arena-owned params; deep-copy the result out
-        // before freeing the arena (mixed literal/borrowed values make
-        // shallow ownership unsafe to free, so the copy stays arena-free).
-        const io = self.io orelse return error.InternalError;
-        self.dispatch_mutex.lock(io) catch return error.InternalError;
-        defer self.dispatch_mutex.unlock(io);
-        const result_or = self.dispatch(method, params);
-        var result_copy: ?std.json.Value = null;
-        if (result_or) |result| {
-            result_copy = json_rpc.deepCopyValue(self.allocator, result) catch null;
-        } else |err| {
-            scan.deinit();
-            const msg = @errorName(err);
-            try self.respondRpcError(request, id, -32000, msg);
-            return;
-        }
-        scan.deinit();
-
-        const result = result_copy orelse {
-            try self.respondRpcError(request, id, -32000, "result copy failed");
+        const result = self.dispatch(arena, method, params) catch |err| {
+            try w.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":-32000,\"message\":\"{s}\"}},\"id\":{d}}}", .{ @errorName(err), id });
             return;
         };
-        defer {
-            var mut = result;
-            if (mut == .object) mut.object.deinit(self.allocator);
-        }
 
-        var out = std.Io.Writer.Allocating.init(self.allocator);
-        defer out.deinit();
-        try out.writer.print("{{\"jsonrpc\":\"2.0\",\"result\":", .{});
-        {
-            var sw: std.json.Stringify = .{ .writer = &out.writer, .options = .{} };
-            try sw.write(result);
-        }
-        try out.writer.print(",\"id\":{d}}}", .{id});
+        try w.print("{{\"jsonrpc\":\"2.0\",\"result\":", .{});
+        var sw: std.json.Stringify = .{ .writer = w, .options = .{} };
+        try sw.write(result);
+        try w.print(",\"id\":{d}}}", .{id});
+    }
 
-        try request.respond(out.written(), .{
+    /// Respond with a body signed by the server. The signature covers the
+    /// serialized response payload (request id, status, body) and uses the
+    /// key pair of this exchange: `{next server nonce} {client request nonce}`.
+    fn respondSigned(
+        self: *StorageServer,
+        request: *std.http.Server.Request,
+        verified: VerifiedRequest,
+        body: []const u8,
+    ) !void {
+        const response_payload = payload_mod.HttpResponsePayload{
+            .request_id = verified.request_id,
+            .status = util.enumToInt(std.http.Status.ok),
+            .headers = &.{},
+            .body = if (body.len == 0) null else body,
+        };
+        const serialized = try payload_mod.serializeResponse(self.allocator, response_payload);
+        defer self.allocator.free(serialized);
+
+        const key_id = try std.fmt.allocPrint(self.allocator, "{s} {s}", .{ verified.server_next_nonce, verified.client_nonce });
+        defer self.allocator.free(key_id);
+        const invoice = try brc43.formatInvoice(self.allocator, auth_security_level, auth_protocol_name, key_id);
+        defer self.allocator.free(invoice);
+
+        const counterparty = try ec.PublicKey.fromHex(verified.client_identity);
+        const derived_key = try self.private_key.deriveChild(counterparty, invoice);
+        const digest = crypto_hash.sha256(serialized);
+        const der_sig = try derived_key.signDigest(digest.bytes);
+
+        var sig_hex_buf: [144]u8 = undefined;
+        const sig_hex = hex.encodeLower(der_sig.asSlice(), &sig_hex_buf) catch return error.InternalError;
+
+        try request.respond(body, .{
             .status = .ok,
-            .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+            .extra_headers = &.{
+                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = "x-bsv-auth-version", .value = auth_version },
+                .{ .name = "x-bsv-auth-identity-key", .value = &self.identity_key_hex },
+                .{ .name = "x-bsv-auth-nonce", .value = verified.server_next_nonce },
+                .{ .name = "x-bsv-auth-your-nonce", .value = verified.client_nonce },
+                .{ .name = "x-bsv-auth-request-id", .value = verified.request_id_b64 },
+                .{ .name = "x-bsv-auth-signature", .value = sig_hex },
+            },
         });
     }
 
-    fn dispatch(self: *StorageServer, method: []const u8, params: std.json.Value) anyerror!std.json.Value {
-        const allocator = self.allocator;
+    /// Verify the BRC-103 signature carried by a general request. The payload
+    /// is rebuilt exactly as the client serialized it (method, path, query,
+    /// filtered headers, body, request id) and checked against the BRC-42
+    /// child key derived from our private key and the client identity.
+    ///
+    /// Caller must hold the dispatch mutex (sessions map access).
+    fn verifyRequestAuth(
+        self: *StorageServer,
+        allocator: std.mem.Allocator,
+        method: std.http.Method,
+        target: []const u8,
+        headers: []const payload_mod.Header,
+        auth: AuthFields,
+        body: ?[]const u8,
+    ) !VerifiedRequest {
+        const identity = auth.identity orelse return error.MissingAuthHeader;
+        const client_nonce = auth.nonce orelse return error.MissingAuthHeader;
+        const server_nonce = auth.your_nonce orelse return error.MissingAuthHeader;
+        const sig_hex = auth.signature orelse return error.MissingAuthHeader;
+        const req_id_b64 = auth.request_id orelse return error.MissingAuthHeader;
 
+        const session = self.sessions.getPtr(identity) orelse return error.UnknownSession;
+        // `yourNonce` must be the nonce we handed out last. It rotates on
+        // every accepted request, so replays of older requests fail here.
+        if (!std.mem.eql(u8, server_nonce, session.server_nonce)) return error.StaleNonce;
+
+        const id_len = std.base64.standard.Decoder.calcSizeForSlice(req_id_b64) catch return error.InvalidRequestId;
+        if (id_len != payload_mod.request_id_len) return error.InvalidRequestId;
+        var request_id: [payload_mod.request_id_len]u8 = undefined;
+        std.base64.standard.Decoder.decode(&request_id, req_id_b64) catch return error.InvalidRequestId;
+
+        const q = std.mem.indexOfScalar(u8, target, '?');
+        const payload = payload_mod.HttpRequestPayload{
+            .request_id = request_id,
+            .method = @tagName(method),
+            .path = if (q) |i| target[0..i] else target,
+            .search = if (q) |i| target[i..] else null,
+            .headers = headers,
+            .body = body,
+        };
+        const serialized = try payload_mod.serializeRequest(allocator, payload);
+        defer allocator.free(serialized);
+
+        const key_id = try std.fmt.allocPrint(allocator, "{s} {s}", .{ client_nonce, server_nonce });
+        defer allocator.free(key_id);
+        const sig_raw = bsvz.primitives.hex.decode(allocator, sig_hex) catch return error.InvalidSignature;
+        defer allocator.free(sig_raw);
+
+        try peer_mod.verifySignature(allocator, self.private_key, identity, serialized, key_id, sig_raw);
+
+        // Replay protection: each request id is accepted once per session.
+        if (!session.recordRequestId(request_id)) return error.ReplayedRequest;
+
+        // Rotate our nonce: the signed response carries the next one and the
+        // client must send it back as `yourNonce` on its following request.
+        const next_nonce = try nonce_mod.createNonce(allocator, self.private_key, null);
+        const owned_next = try self.allocator.dupe(u8, next_nonce);
+        errdefer self.allocator.free(owned_next);
+        const owned_client = try self.allocator.dupe(u8, client_nonce);
+        errdefer self.allocator.free(owned_client);
+
+        self.allocator.free(session.server_nonce);
+        self.allocator.free(session.client_nonce);
+        session.server_nonce = owned_next;
+        session.client_nonce = owned_client;
+
+        return .{
+            .client_identity = identity,
+            .client_nonce = client_nonce,
+            .server_next_nonce = next_nonce,
+            .request_id = request_id,
+            .request_id_b64 = req_id_b64,
+        };
+    }
+
+    /// Store or refresh the session for a client identity (handshake result).
+    /// Caller must hold the dispatch mutex.
+    fn putSession(self: *StorageServer, identity: []const u8, client_nonce: []const u8, server_nonce: []const u8) !void {
+        if (self.sessions.getPtr(identity)) |s| {
+            const new_server_nonce = try self.allocator.dupe(u8, server_nonce);
+            errdefer self.allocator.free(new_server_nonce);
+            const new_client_nonce = try self.allocator.dupe(u8, client_nonce);
+            errdefer self.allocator.free(new_client_nonce);
+            self.allocator.free(s.server_nonce);
+            self.allocator.free(s.client_nonce);
+            s.server_nonce = new_server_nonce;
+            s.client_nonce = new_client_nonce;
+            s.created_at = @intCast(util.nowSecs());
+            s.request_id_count = 0;
+            s.request_id_next = 0;
+            return;
+        }
+
+        const key = try self.allocator.dupe(u8, identity);
+        errdefer self.allocator.free(key);
+        const session = Session{
+            .client_identity_key = try self.allocator.dupe(u8, identity),
+            .server_nonce = try self.allocator.dupe(u8, server_nonce),
+            .client_nonce = try self.allocator.dupe(u8, client_nonce),
+            .created_at = @intCast(util.nowSecs()),
+        };
+        errdefer {
+            self.allocator.free(session.client_identity_key);
+            self.allocator.free(session.server_nonce);
+            self.allocator.free(session.client_nonce);
+        }
+        try self.sessions.put(key, session);
+    }
+
+    fn dispatch(self: *StorageServer, allocator: std.mem.Allocator, method: []const u8, params: std.json.Value) anyerror!std.json.Value {
         // Positional params array [auth, args?] shared by storage methods;
         // reader methods pass plain values.
         const items: []const std.json.Value = if (params == .array) params.array.items else &.{};
@@ -395,10 +629,16 @@ pub const StorageServer = struct {
             const vout = std.fmt.parseInt(u32, output[dot + 1 ..], 10) catch return error.InvalidOutputFormat;
             const count = try self.storage.relinquishOutput(allocator, auth, basket, txid, vout);
             return .{ .integer = @intCast(count) };
+        } else if (std.mem.eql(u8, method, "acquireCertificate")) {
+            return self.storage.acquireCertificate(allocator, auth, args);
+        } else if (std.mem.eql(u8, method, "listCertificates")) {
+            return self.storage.listCertificates(allocator, auth, args);
+        } else if (std.mem.eql(u8, method, "relinquishCertificate")) {
+            return self.storage.relinquishCertificate(allocator, auth, args);
         } else if (std.mem.eql(u8, method, "storeKeyShares")) {
             const shares: []const []const u8 = blk: {
                 if (args != .array) break :blk &.{};
-                const arr = self.allocator.alloc([]const u8, args.array.items.len) catch break :blk &.{};
+                const arr = allocator.alloc([]const u8, args.array.items.len) catch break :blk &.{};
                 for (args.array.items, 0..) |sv, i| {
                     if (sv != .string) break :blk &.{};
                     arr[i] = sv.string;
@@ -410,32 +650,33 @@ pub const StorageServer = struct {
             return .null;
         } else if (std.mem.eql(u8, method, "loadKeyShares")) {
             const loaded = try self.storage.loadKeyShares(allocator, auth);
-            defer allocator.free(loaded);
+            defer {
+                for (loaded) |sv| allocator.free(sv);
+                allocator.free(loaded);
+            }
             var arr = std.json.Array.init(allocator);
+            errdefer arr.deinit();
             for (loaded) |sv| {
-                try arr.append(.{ .string = sv });
+                // Duplicate: the JSON result outlives the loaded strings.
+                try arr.append(.{ .string = try allocator.dupe(u8, sv) });
             }
             return .{ .array = arr };
         } else if (std.mem.eql(u8, method, "migrate")) {
             const name = if (items.len > 0 and items[0] == .string) items[0].string else "";
             const r = try self.storage.migrate(allocator, name);
-            return .{ .string = r };
+            // Storage may return a literal: the result is freed by the caller.
+            return .{ .string = try allocator.dupe(u8, r) };
         }
 
         return error.UnknownMethod;
     }
-
-    fn respondRpcError(self: *StorageServer, request: *std.http.Server.Request, id: u32, code: i32, msg: []const u8) !void {
-        var buf = std.Io.Writer.Allocating.init(self.allocator);
-        defer buf.deinit();
-        try buf.writer.print("{{\"jsonrpc\":\"2.0\",\"error\":{{\"code\":{d},\"message\":\"{s}\"}},\"id\":{d}}}", .{ code, msg, id });
-        try request.respond(buf.written(), .{
-            .status = .ok,
-            .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
-        });
-    }
-
 };
+
+fn lowerDup(allocator: std.mem.Allocator, s: []const u8) ![]u8 {
+    const out = try allocator.alloc(u8, s.len);
+    for (s, 0..) |c, i| out[i] = std.ascii.toLower(c);
+    return out;
+}
 
 fn concatDecodedNonces(buf: []u8, nonce_a_b64: []const u8, nonce_b_b64: []const u8) ![]u8 {
     const a_len = std.base64.standard.Decoder.calcSizeForSlice(nonce_a_b64) catch return error.InvalidNonce;

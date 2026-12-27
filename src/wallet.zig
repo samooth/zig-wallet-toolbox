@@ -1,4 +1,5 @@
 const std = @import("std");
+const util = @import("util.zig");
 const bsvz = @import("bsvz");
 const ec = bsvz.primitives.ec;
 const hex = bsvz.primitives.hex;
@@ -11,6 +12,8 @@ const storage = @import("storage/lib.zig");
 const signer = @import("signer/lib.zig");
 const PrivilegedKeyManager = @import("keymanagement/privileged.zig").PrivilegedKeyManager;
 const pending = @import("wallet/pending_sign_actions.zig");
+
+const log = @import("logging.zig").scoped(.wallet);
 
 pub const Chain = enum { main, @"test" };
 
@@ -28,65 +31,8 @@ pub const WalletConfig = struct {
     pending_actions: ?*pending.PendingSignActionsRepo = null,
 };
 
-pub const ListOutputsArgs = struct {
-    basket: ?[]const u8 = null,
-    tags: ?[]const []const u8 = null,
-    spendable: ?bool = null,
-    limit: ?u32 = null,
-    offset: ?u32 = null,
-
-    pub fn toJson(self: ListOutputsArgs, allocator: std.mem.Allocator) !std.json.Value {
-        var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
-
-        if (self.basket) |basket| {
-            try obj.put(allocator, "basket", .{ .string = basket });
-        }
-        if (self.tags) |tags| {
-            var arr = std.json.Array.init(allocator);
-            for (tags) |tag| {
-                try arr.append(.{ .string = tag });
-            }
-            try obj.put(allocator, "tags", .{ .array = arr });
-        }
-        if (self.spendable) |spendable| {
-            try obj.put(allocator, "spendable", .{ .bool = spendable });
-        }
-        if (self.limit) |limit| {
-            try obj.put(allocator, "limit", .{ .integer = @intCast(limit) });
-        }
-        if (self.offset) |offset| {
-            try obj.put(allocator, "offset", .{ .integer = @intCast(offset) });
-        }
-
-        return .{ .object = obj };
-    }
-};
-
-pub const ListActionsArgs = struct {
-    labels: ?[]const []const u8 = null,
-    limit: ?u32 = null,
-    offset: ?u32 = null,
-
-    pub fn toJson(self: ListActionsArgs, allocator: std.mem.Allocator) !std.json.Value {
-        var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
-
-        if (self.labels) |labels| {
-            var arr = std.json.Array.init(allocator);
-            for (labels) |label| {
-                try arr.append(.{ .string = label });
-            }
-            try obj.put(allocator, "labels", .{ .array = arr });
-        }
-        if (self.limit) |limit| {
-            try obj.put(allocator, "limit", .{ .integer = @intCast(limit) });
-        }
-        if (self.offset) |offset| {
-            try obj.put(allocator, "offset", .{ .integer = @intCast(offset) });
-        }
-
-        return .{ .object = obj };
-    }
-};
+pub const ListOutputsArgs = storage.args.ListOutputsArgs;
+pub const ListActionsArgs = storage.args.ListActionsArgs;
 
 pub const BalanceResult = struct {
     confirmed: i64,
@@ -139,6 +85,13 @@ pub const Wallet = struct {
         return &self.identity_key;
     }
 
+    /// Release a raw JSON result returned by this wallet's methods (action
+    /// results, `*.raw` of a typed result, ...). Results are owned by the
+    /// wallet's allocator; typed results have their own `deinit`.
+    pub fn freeResult(self: *const Wallet, value: std.json.Value) void {
+        util.freeJsonValue(self.allocator, value);
+    }
+
     pub fn createSignature(self: *const Wallet, data: []const u8) !sig_mod.DerSignature {
         const digest = crypto_hash.hash256(data);
         return self.private_key.signDigest(digest.bytes);
@@ -155,10 +108,7 @@ pub const Wallet = struct {
 
     pub fn createAction(self: *Wallet, args: signer.types.CreateActionArgs) !signer.types.CreateActionResult {
         const args_json = try args.toJson(self.allocator);
-        defer {
-            var mut = args_json;
-            if (mut == .object) mut.object.deinit(self.allocator);
-        }
+        defer util.deinitJsonArgs(self.allocator, args_json);
         const result = try self.storage_manager.createAction(self.allocator, self.authId(), args_json);
 
         // Persist the pending sign action (Go SDK parity): the assembled
@@ -190,7 +140,7 @@ pub const Wallet = struct {
                         .create_args_json = args_str,
                         .input_beef = null,
                     }) catch |err| {
-                        std.log.warn("pending sign action save failed for {s}: {s}", .{ ref, @errorName(err) });
+                        log.warn("pending sign action save failed", .{ .reference = ref, .err = @errorName(err) });
                     };
                 }
             }
@@ -201,23 +151,20 @@ pub const Wallet = struct {
 
     pub fn signAction(self: *Wallet, args: signer.types.SignActionArgs) !signer.types.SignActionResult {
         const args_json = try args.toJson(self.allocator);
-        defer {
-            var mut = args_json;
-            if (mut == .object) mut.object.deinit(self.allocator);
-        }
+        defer util.deinitJsonArgs(self.allocator, args_json);
         const result = try self.storage_manager.processAction(self.allocator, self.authId(), args_json);
 
         // The pending action is consumed by a successful sign (Go SDK parity).
         if (self.pending_actions) |repo| {
             repo.delete(args.reference) catch |err| {
-                std.log.warn("pending sign action delete failed for {s}: {s}", .{ args.reference, @errorName(err) });
+                log.warn("pending sign action delete failed", .{ .reference = args.reference, .err = @errorName(err) });
             };
         }
 
         return .{ .raw = result };
     }
 
-    pub fn abortAction(self: *Wallet, reference: []const u8) !std.json.Value {
+    pub fn abortAction(self: *Wallet, reference: []const u8) !storage.results.ActionStatusResult {
         var obj = try std.json.ObjectMap.init(self.allocator, &[_][]const u8{}, &[_]std.json.Value{});
         try obj.put(self.allocator, "reference", .{ .string = reference });
         const args_json: std.json.Value = .{ .object = obj };
@@ -228,17 +175,22 @@ pub const Wallet = struct {
             repo.delete(reference) catch {};
         }
 
-        return self.storage_manager.abortAction(self.allocator, self.authId(), args_json);
+        const raw = try self.storage_manager.abortAction(self.allocator, self.authId(), args_json);
+        return .{ .allocator = self.allocator, .raw = raw };
     }
 
-    pub fn listOutputs(self: *Wallet, args: ListOutputsArgs) !std.json.Value {
+    pub fn listOutputs(self: *Wallet, args: ListOutputsArgs) !storage.results.ListOutputsResult {
         const args_json = try args.toJson(self.allocator);
-        return self.storage_manager.listOutputs(self.allocator, self.authId(), args_json);
+        defer util.deinitJsonArgs(self.allocator, args_json);
+        const raw = try self.storage_manager.listOutputs(self.allocator, self.authId(), args_json);
+        return .{ .allocator = self.allocator, .raw = raw };
     }
 
-    pub fn listActions(self: *Wallet, args: ListActionsArgs) !std.json.Value {
+    pub fn listActions(self: *Wallet, args: ListActionsArgs) !storage.results.ListActionsResult {
         const args_json = try args.toJson(self.allocator);
-        return self.storage_manager.listActions(self.allocator, self.authId(), args_json);
+        defer util.deinitJsonArgs(self.allocator, args_json);
+        const raw = try self.storage_manager.listActions(self.allocator, self.authId(), args_json);
+        return .{ .allocator = self.allocator, .raw = raw };
     }
 
     /// List actions restricted to status 'failed' (TS SDK semantics:
@@ -246,8 +198,8 @@ pub const Wallet = struct {
     /// interprets the label and filters the status).
     /// With `unfail = true`, the matched 'failed' actions are moved to
     /// status 'unfail', queueing them for recovery by the Monitor.
-    pub fn listFailedActions(self: *Wallet, args: ListActionsArgs, unfail: bool) !std.json.Value {
-        const base_labels: []const []const u8 = args.labels orelse &[_][]const u8{};
+    pub fn listFailedActions(self: *Wallet, args: ListActionsArgs, unfail: bool) !storage.results.ListActionsResult {
+        const base_labels: []const []const u8 = args.labels;
         const labels = try self.allocator.alloc([]const u8, base_labels.len + 1 + @intFromBool(unfail));
         defer self.allocator.free(labels);
         @memcpy(labels[0..base_labels.len], base_labels);
@@ -259,7 +211,25 @@ pub const Wallet = struct {
             .limit = args.limit,
             .offset = args.offset,
         }).toJson(self.allocator);
-        return self.storage_manager.listActions(self.allocator, self.authId(), args_json);
+        defer util.deinitJsonArgs(self.allocator, args_json);
+        const raw = try self.storage_manager.listActions(self.allocator, self.authId(), args_json);
+        return .{ .allocator = self.allocator, .raw = raw };
+    }
+
+    /// Store a BRC-100 certificate for this wallet (`args` carries the
+    /// certificate JSON, see `storage.certificates.Certificate`).
+    pub fn acquireCertificate(self: *Wallet, args: std.json.Value) !std.json.Value {
+        return self.storage_manager.acquireCertificate(self.allocator, self.authId(), args);
+    }
+
+    /// List stored certificates, optionally filtered by certifier/type.
+    pub fn listCertificates(self: *Wallet, args: std.json.Value) !std.json.Value {
+        return self.storage_manager.listCertificates(self.allocator, self.authId(), args);
+    }
+
+    /// Delete a certificate by (type, serial number, certifier).
+    pub fn relinquishCertificate(self: *Wallet, args: std.json.Value) !std.json.Value {
+        return self.storage_manager.relinquishCertificate(self.allocator, self.authId(), args);
     }
 
     /// Relinquish an output from a basket: stop tracking it without spending.
@@ -269,32 +239,32 @@ pub const Wallet = struct {
         return self.storage_manager.relinquishOutput(self.allocator, self.authId(), basket, txid, vout);
     }
 
-    /// Get the wallet's balance by summing spendable outputs from the default basket.
-    /// Returns confirmed and unconfirmed totals (unconfirmed is 0 for now).
+    /// Get the wallet's balance by summing spendable outputs from the default
+    /// basket. Pages through the full result set, so no output count is lost
+    /// to the default page size. Unconfirmed is 0: the simplified storage
+    /// model does not track confirmation depth yet.
     pub fn getBalance(self: *Wallet) !BalanceResult {
-        const result = try self.listOutputs(.{
-            .basket = "default",
-            .limit = 1000,
-            .spendable = true,
-        });
-
         var confirmed: i64 = 0;
+        var offset: u32 = 0;
+        const page_size: u32 = 1000;
 
-        if (result == .object) {
-            if (result.object.get("outputs")) |outputs_val| {
-                if (outputs_val == .array) {
-                    for (outputs_val.array.items) |item| {
-                        if (item == .object) {
-                            const spendable = if (item.object.get("spendable")) |s| s == .bool and s.bool else false;
-                            const sats: i64 = if (item.object.get("satoshis")) |s| switch (s) {
-                                .integer => |i| i,
-                                else => 0,
-                            } else 0;
-                            if (spendable) confirmed += sats;
-                        }
-                    }
-                }
+        while (true) {
+            var result = try self.listOutputs(.{
+                .basket = "default",
+                .limit = page_size,
+                .offset = offset,
+                .spendable = true,
+            });
+            defer result.deinit();
+
+            var page_count: u32 = 0;
+            var it = result.outputs();
+            while (try it.next()) |output| {
+                page_count += 1;
+                if (output.spendable) confirmed += output.satoshis;
             }
+            if (page_count < page_size) break;
+            offset += page_size;
         }
 
         return .{ .confirmed = confirmed, .unconfirmed = 0 };

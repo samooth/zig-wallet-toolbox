@@ -6,16 +6,19 @@ const std = @import("std");
 /// released by `deinit()`. Callers must either consume the data before calling
 /// `deinit()` or deep-copy it out (see `src/http/json_rpc.zig deepCopyValue`).
 pub const JsonResponse = struct {
+    allocator: std.mem.Allocator,
     status: std.http.Status,
     body: std.json.Value,
     raw: []u8,
     parsed: ?std.json.Parsed(std.json.Value) = null,
 
-    /// Free all memory backing `body` and `raw`.
+    /// Free all memory backing `body` and `raw`. `body` borrows the parse
+    /// arena, which is released here too.
     pub fn deinit(self: *JsonResponse) void {
         if (self.parsed) |*p| p.deinit();
         self.parsed = null;
         self.body = .null;
+        self.allocator.free(self.raw);
         self.raw = &.{};
     }
 };
@@ -79,8 +82,10 @@ pub fn getJson(
     extra_headers: []const std.http.Header,
 ) !JsonResponse {
     const result = try doRequest(allocator, io, .GET, url, extra_headers, null);
+    errdefer allocator.free(result.body);
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, result.body, .{});
     return .{
+        .allocator = allocator,
         .status = result.status,
         .body = parsed.value,
         .raw = result.body,
@@ -96,8 +101,10 @@ pub fn postJson(
     extra_headers: []const std.http.Header,
 ) !JsonResponse {
     const result = try doRequest(allocator, io, .POST, url, extra_headers, body_bytes);
+    errdefer allocator.free(result.body);
     const parsed = try std.json.parseFromSlice(std.json.Value, allocator, result.body, .{});
     return .{
+        .allocator = allocator,
         .status = result.status,
         .body = parsed.value,
         .raw = result.body,

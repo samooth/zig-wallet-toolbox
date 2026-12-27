@@ -158,13 +158,15 @@ test "e2e: wallet storage lifecycle (local by default, remote via WALLET_STORAGE
 
     // -- Step C: listOutputs --
     // A brand new wallet should have no outputs
-    const outputs = try wallet.listOutputs(.{ .basket = "default", .limit = 10 });
-    std.log.info("listOutputs: {}", .{outputs});
+    var outputs = try wallet.listOutputs(.{ .basket = "default", .limit = 10 });
+    defer outputs.deinit();
+    std.log.info("listOutputs: {}", .{outputs.raw});
 
     // -- Step D: listActions --
     // A brand new wallet should have no actions
-    const actions = try wallet.listActions(.{ .limit = 10 });
-    std.log.info("listActions: {}", .{actions});
+    var actions = try wallet.listActions(.{ .limit = 10 });
+    defer actions.deinit();
+    std.log.info("listActions: {}", .{actions.raw});
 
     std.log.info("=== e2e test passed (mode: {s}) ===", .{if (remote_mode) "remote" else "local"});
 }

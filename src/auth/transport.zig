@@ -1,4 +1,5 @@
 const std = @import("std");
+const util = @import("../util.zig");
 const bsvz = @import("bsvz");
 const message_mod = @import("message.zig");
 const payload_mod = @import("payload.zig");
@@ -39,7 +40,7 @@ pub const SimplifiedHttpTransport = struct {
         );
         defer self.allocator.free(result.body);
 
-        if (@intFromEnum(result.status) < 200 or @intFromEnum(result.status) >= 300) {
+        if (util.enumToInt(result.status) < 200 or util.enumToInt(result.status) >= 300) {
             return error.HandshakeFailed;
         }
 
@@ -119,7 +120,28 @@ pub const SimplifiedHttpTransport = struct {
             .status = result.status,
             .body = result.body,
             .allocator = self.allocator,
+            .auth = result.auth,
         };
+    }
+};
+
+/// BRC-103 response headers, owned by the allocator of the response.
+pub const AuthHeaders = struct {
+    version: ?[]u8 = null,
+    identity_key: ?[]u8 = null,
+    nonce: ?[]u8 = null,
+    your_nonce: ?[]u8 = null,
+    signature: ?[]u8 = null,
+    request_id: ?[]u8 = null,
+
+    pub fn deinit(self: *AuthHeaders, allocator: std.mem.Allocator) void {
+        if (self.version) |v| allocator.free(v);
+        if (self.identity_key) |v| allocator.free(v);
+        if (self.nonce) |v| allocator.free(v);
+        if (self.your_nonce) |v| allocator.free(v);
+        if (self.signature) |v| allocator.free(v);
+        if (self.request_id) |v| allocator.free(v);
+        self.* = .{};
     }
 };
 
@@ -127,9 +149,14 @@ pub const GeneralResponse = struct {
     status: std.http.Status,
     body: []u8,
     allocator: std.mem.Allocator,
+    auth: AuthHeaders = .{},
 
+    /// Free the body and the auth headers. Callers that transfer the body
+    /// elsewhere must clear `body` first (free of an empty slice is a no-op).
     pub fn deinit(self: *GeneralResponse) void {
+        self.auth.deinit(self.allocator);
         self.allocator.free(self.body);
+        self.body = &.{};
     }
 };
 
@@ -146,6 +173,12 @@ fn parseHttpMethod(method_str: []const u8) std.http.Method {
     return map.get(method_str) orelse .GET;
 }
 
+const RawGeneralResponse = struct {
+    status: std.http.Status,
+    body: []u8,
+    auth: AuthHeaders,
+};
+
 fn doGeneralRequest(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -153,7 +186,7 @@ fn doGeneralRequest(
     url: []const u8,
     extra_headers: []const std.http.Header,
     body: ?[]const u8,
-) !http_client.BinaryResponse {
+) !RawGeneralResponse {
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     defer client.deinit();
 
@@ -172,6 +205,31 @@ fn doGeneralRequest(
     var redirect_buf: [8192]u8 = undefined;
     var resp = try req.receiveHead(&redirect_buf);
 
+    // Capture x-bsv-auth-* headers before reading the body (the head is
+    // invalidated once the body stream is consumed).
+    var auth = AuthHeaders{};
+    errdefer auth.deinit(allocator);
+    var hit = resp.head.iterateHeaders();
+    while (hit.next()) |h| {
+        if (!std.ascii.startsWithIgnoreCase(h.name, "x-bsv-auth-")) continue;
+        const value = try allocator.dupe(u8, h.value);
+        if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-version")) {
+            auth.version = value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-identity-key")) {
+            auth.identity_key = value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-nonce")) {
+            auth.nonce = value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-your-nonce")) {
+            auth.your_nonce = value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-signature")) {
+            auth.signature = value;
+        } else if (std.ascii.eqlIgnoreCase(h.name, "x-bsv-auth-request-id")) {
+            auth.request_id = value;
+        } else {
+            allocator.free(value);
+        }
+    }
+
     var transfer_buf: [8192]u8 = undefined;
     var decompress: std.http.Decompress = undefined;
     const decompress_buf = try allocator.alloc(u8, 1 << 16);
@@ -182,5 +240,6 @@ fn doGeneralRequest(
     return .{
         .status = resp.head.status,
         .body = resp_body,
+        .auth = auth,
     };
 }

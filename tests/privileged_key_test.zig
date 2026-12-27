@@ -25,7 +25,7 @@ fn deleteTestDb(test_db_path: []const u8) !void {
 }
 
 test "shamir split and reconstruct recovers the secret" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
 
     const secret: [32]u8 = @as([32]u8, @splat(0x42));
 
@@ -50,7 +50,7 @@ test "shamir split and reconstruct recovers the secret" {
 }
 
 test "shamir insufficient shares fails" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
 
     const secret: [32]u8 = @as([32]u8, @splat(0x42));
 
@@ -68,14 +68,14 @@ test "shamir insufficient shares fails" {
 }
 
 test "shamir invalid threshold rejected" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const secret: [32]u8 = @as([32]u8, @splat(0x42));
     try testing.expectError(error.InvalidThreshold, km.splitShares(allocator, secret, 2, 1));
     try testing.expectError(error.InvalidThreshold, km.splitShares(allocator, secret, 2, 3));
 }
 
 test "PrivilegedKeyManager splits, stores, and recovers via SQLite" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const test_db_path = "/tmp/zig_wallet_test_privkey.db";
     try deleteTestDb(test_db_path);
     defer deleteTestDb(test_db_path) catch {};
@@ -91,6 +91,7 @@ test "PrivilegedKeyManager splits, stores, and recovers via SQLite" {
         .journal_mode = "WAL",
         .busy_timeout_ms = 5000,
     });
+    defer storage_client.deinit();
     var storage_mgr = WalletStorageManager.init(allocator);
     storage_mgr.setActive(storage_client.storageProvider());
 
@@ -127,7 +128,7 @@ test "PrivilegedKeyManager splits, stores, and recovers via SQLite" {
 }
 
 test "PrivilegedKeyManager shares persist across reopen" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const test_db_path = "/tmp/zig_wallet_test_privkey_reopen.db";
     try deleteTestDb(test_db_path);
     defer deleteTestDb(test_db_path) catch {};
@@ -146,6 +147,7 @@ test "PrivilegedKeyManager shares persist across reopen" {
             .journal_mode = "WAL",
             .busy_timeout_ms = 5000,
         });
+        defer storage_client.deinit();
         var storage_mgr = WalletStorageManager.init(allocator);
         storage_mgr.setActive(storage_client.storageProvider());
         var wallet = try Wallet.init(allocator, .{
@@ -168,6 +170,7 @@ test "PrivilegedKeyManager shares persist across reopen" {
         .journal_mode = "WAL",
         .busy_timeout_ms = 5000,
     });
+    defer storage_client2.deinit();
     var storage_mgr2 = WalletStorageManager.init(allocator);
     storage_mgr2.setActive(storage_client2.storageProvider());
     var wallet2 = try Wallet.init(allocator, .{
@@ -184,7 +187,7 @@ test "PrivilegedKeyManager shares persist across reopen" {
 }
 
 test "privileged key derivation is deterministic" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const private_key = try ec.PrivateKey.fromBytes(@as([32]u8, @splat(0x07)));
 
     var storage_mgr = WalletStorageManager.init(allocator);
@@ -196,7 +199,7 @@ test "privileged key derivation is deterministic" {
 }
 
 test "encrypt and decrypt roundtrip without storing shares" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const private_key = try ec.PrivateKey.fromBytes(@as([32]u8, @splat(0x07)));
 
     var storage_mgr = WalletStorageManager.init(allocator);
@@ -216,7 +219,7 @@ test "encrypt and decrypt roundtrip without storing shares" {
 }
 
 test "Wallet encrypt/decrypt matches shares-reconstructed key" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const test_db_path = "/tmp/zig_wallet_test_encrypt.db";
     try deleteTestDb(test_db_path);
     defer deleteTestDb(test_db_path) catch {};
@@ -227,6 +230,7 @@ test "Wallet encrypt/decrypt matches shares-reconstructed key" {
         .journal_mode = "WAL",
         .busy_timeout_ms = 5000,
     });
+    defer storage_client.deinit();
     var storage_mgr = WalletStorageManager.init(allocator);
     storage_mgr.setActive(storage_client.storageProvider());
     var wallet = try Wallet.init(allocator, .{
@@ -251,7 +255,7 @@ test "Wallet encrypt/decrypt matches shares-reconstructed key" {
 }
 
 test "decrypt with wrong wallet key fails" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
 
     const alice = try ec.PrivateKey.fromBytes(@as([32]u8, @splat(0x11)));
     var alice_mgr = WalletStorageManager.init(allocator);

@@ -8,6 +8,9 @@ pub const PeerSession = struct {
     last_update: i64, // milliseconds since epoch
 };
 
+/// Owns a list of peer sessions. Every string field of a stored session is
+/// owned by the manager: callers pass borrowed slices and the manager copies
+/// them (and frees them on replace/remove/deinit).
 pub const SessionManager = struct {
     sessions: std.ArrayList(PeerSession),
     allocator: std.mem.Allocator,
@@ -20,11 +23,33 @@ pub const SessionManager = struct {
     }
 
     pub fn deinit(self: *SessionManager) void {
+        for (self.sessions.items) |session| freeSession(self.allocator, session);
         self.sessions.deinit(self.allocator);
     }
 
+    fn freeSession(allocator: std.mem.Allocator, session: PeerSession) void {
+        if (session.session_nonce) |v| allocator.free(v);
+        if (session.peer_nonce) |v| allocator.free(v);
+        if (session.peer_identity_key) |v| allocator.free(v);
+    }
+
+    fn copySession(self: *SessionManager, session: PeerSession) !PeerSession {
+        var copy = PeerSession{
+            .is_authenticated = session.is_authenticated,
+            .session_nonce = null,
+            .peer_nonce = null,
+            .peer_identity_key = null,
+            .last_update = session.last_update,
+        };
+        errdefer freeSession(self.allocator, copy);
+        if (session.session_nonce) |v| copy.session_nonce = try self.allocator.dupe(u8, v);
+        if (session.peer_nonce) |v| copy.peer_nonce = try self.allocator.dupe(u8, v);
+        if (session.peer_identity_key) |v| copy.peer_identity_key = try self.allocator.dupe(u8, v);
+        return copy;
+    }
+
     pub fn addSession(self: *SessionManager, session: PeerSession) !void {
-        try self.sessions.append(self.allocator, session);
+        try self.sessions.append(self.allocator, try self.copySession(session));
     }
 
     pub fn updateSession(self: *SessionManager, session: PeerSession) !void {
@@ -32,13 +57,30 @@ pub const SessionManager = struct {
             for (self.sessions.items) |*s| {
                 if (s.session_nonce) |sn| {
                     if (std.mem.eql(u8, sn, nonce)) {
-                        s.* = session;
+                        const copy = try self.copySession(session);
+                        freeSession(self.allocator, s.*);
+                        s.* = copy;
                         return;
                     }
                 }
             }
         }
-        try self.sessions.append(self.allocator, session);
+        try self.addSession(session);
+    }
+
+    /// Adopt the nonces of an authenticated exchange: `our_nonce` is the one
+    /// just used, `peer_nonce` the one the peer will expect next.
+    pub fn setNonces(self: *SessionManager, session: *PeerSession, our_nonce: []const u8, peer_nonce: []const u8) !void {
+        const new_our = try self.allocator.dupe(u8, our_nonce);
+        errdefer self.allocator.free(new_our);
+        const new_peer = try self.allocator.dupe(u8, peer_nonce);
+        errdefer self.allocator.free(new_peer);
+
+        if (session.session_nonce) |old| self.allocator.free(old);
+        if (session.peer_nonce) |old| self.allocator.free(old);
+        session.session_nonce = new_our;
+        session.peer_nonce = new_peer;
+        session.last_update = @import("../util.zig").nowMilli();
     }
 
     /// Look up a session by session_nonce first, then by peer_identity_key
@@ -76,7 +118,8 @@ pub const SessionManager = struct {
         while (i < self.sessions.items.len) {
             if (self.sessions.items[i].session_nonce) |sn| {
                 if (std.mem.eql(u8, sn, session_nonce)) {
-                    _ = self.sessions.orderedRemove(i);
+                    const removed = self.sessions.orderedRemove(i);
+                    freeSession(self.allocator, removed);
                     continue;
                 }
             }

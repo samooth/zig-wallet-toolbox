@@ -111,7 +111,7 @@ pub const AuthFetch = struct {
         const result = try p.sendMessage(method, origin, serialized);
 
         return .{
-            .status = @intFromEnum(result.status),
+            .status = util.enumToInt(result.status),
             .body = result.body,
             .allocator = result.allocator,
         };

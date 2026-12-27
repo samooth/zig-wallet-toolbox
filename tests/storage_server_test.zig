@@ -11,6 +11,7 @@ const AuthFetch = wtb.auth.AuthFetch;
 const PendingSignActionsRepo = wtb.wallet.pending_sign_actions.PendingSignActionsRepo;
 const signer_types = wtb.signer.types;
 const Wallet = wtb.wallet.Wallet;
+const funding = @import("funding.zig");
 
 fn deleteTestDb(test_db_path: []const u8) !void {
     var threaded = std.Io.Threaded.init(std.testing.allocator, .{ .environ = .empty });
@@ -31,6 +32,18 @@ fn deleteTestDb(test_db_path: []const u8) !void {
 /// Open a throwaway loopback connection so a server thread blocked in
 /// accept() wakes up after its listener was closed (closing a listening
 /// socket does not interrupt a pending accept on Linux).
+/// Copy the current server nonce of the (single) authenticated session.
+fn sessionNonce(server: *StorageServer, buf: []u8) ?[]const u8 {
+    var it = server.sessions.iterator();
+    if (it.next()) |entry| {
+        const nonce = entry.value_ptr.server_nonce;
+        if (nonce.len > buf.len) return null;
+        @memcpy(buf[0..nonce.len], nonce);
+        return buf[0..nonce.len];
+    }
+    return null;
+}
+
 fn nudgeAcceptLoop(address: *const std.Io.net.IpAddress) void {
     _ = address;
     var nudge_io = std.Io.Threaded.init(std.heap.page_allocator, .{});
@@ -127,6 +140,11 @@ test "StorageServer + RemoteStorageClient end-to-end over TCP" {
     var identity_hex: [66]u8 = undefined;
     _ = try bsvz.primitives.hex.encodeLower(&compressed, &identity_hex);
 
+    // Fund the client identity directly on the server storage so the RPC
+    // createAction below has inputs to select.
+    const funding_txid = try funding.fundOutputs(&server_storage, allocator, .{ .identity_key = &identity_hex }, 1_000_000, 1);
+    defer allocator.free(funding_txid);
+
     // 1. Handshake + makeAvailable via authenticated JSON-RPC.
     const settings = try client.makeAvailable(allocator);
     defer client.freeResult(allocator, settings);
@@ -162,6 +180,77 @@ test "StorageServer + RemoteStorageClient end-to-end over TCP" {
     defer client.freeResult(allocator, actions);
     try testing.expect(actions == .object);
     try testing.expect(actions.object.get("actions") != null);
+
+    // 4b. Nonce rotation: every accepted request rotates the server nonce, so
+    // replayed requests carry a stale `yourNonce`.
+    {
+        var nonce_before: [128]u8 = undefined;
+        const before = sessionNonce(&server, &nonce_before) orelse return error.MissingSession;
+        const rotated = try client.makeAvailable(allocator);
+        defer client.freeResult(allocator, rotated);
+        var nonce_after: [128]u8 = undefined;
+        const after = sessionNonce(&server, &nonce_after) orelse return error.MissingSession;
+        try testing.expect(!std.mem.eql(u8, before, after));
+    }
+
+    // 4c. Recovery: a desynchronized nonce makes the next request fail with
+    // 401; the client re-handshakes and retries transparently.
+    {
+        var it = server.sessions.iterator();
+        if (it.next()) |entry| entry.value_ptr.server_nonce[0] ^= 0xff;
+        const recovered = try client.makeAvailable(allocator);
+        defer client.freeResult(allocator, recovered);
+        try testing.expect(recovered != .null);
+    }
+
+    // 4d. Certificate RPC roundtrip: acquire -> list -> relinquish.
+    {
+        const cert = wtb.storage.certificates.Certificate{
+            .type = "dHlwZS1ycGM=",
+            .serial_number = "c2VyaWFsLXJwYw==",
+            .subject = &identity_hex,
+            .certifier = "02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            .revocation_outpoint = "0000000000000000000000000000000000000000000000000000000000000000.0",
+            .signature = "3045",
+            .fields = &[_]wtb.storage.certificates.Field{.{ .name = "name", .value = "QWxpY2U=" }},
+        };
+
+        var acquire_args = try std.json.ObjectMap.init(allocator, &.{}, &.{});
+        defer wtb.util.deinitJsonArgs(allocator, .{ .object = acquire_args });
+        try wtb.util.jsonPut(&acquire_args, allocator, "certificate", try cert.toJson(allocator));
+        const acquired = try client.acquireCertificate(allocator, auth, .{ .object = acquire_args });
+        defer client.freeResult(allocator, acquired);
+
+        var cert_list_args = try std.json.ObjectMap.init(allocator, &.{}, &.{});
+        defer cert_list_args.deinit(allocator);
+        const listed = try client.listCertificates(allocator, auth, .{ .object = cert_list_args });
+        defer client.freeResult(allocator, listed);
+        try testing.expectEqual(@as(i64, 1), listed.object.get("totalCertificates").?.integer);
+
+        var rel_args = try std.json.ObjectMap.init(allocator, &.{}, &.{});
+        defer wtb.util.deinitJsonArgs(allocator, .{ .object = rel_args });
+        try wtb.util.jsonPut(&rel_args, allocator, "type", .{ .string = cert.type });
+        try wtb.util.jsonPut(&rel_args, allocator, "serialNumber", .{ .string = cert.serial_number });
+        try wtb.util.jsonPut(&rel_args, allocator, "certifier", .{ .string = cert.certifier });
+        const relinquished = try client.relinquishCertificate(allocator, auth, .{ .object = rel_args });
+        defer client.freeResult(allocator, relinquished);
+        try testing.expectEqual(@as(i64, 1), relinquished.object.get("relinquished").?.integer);
+    }
+
+    // 5. An unauthenticated JSON-RPC request is rejected: no BRC-103 headers,
+    // no storage access.
+    {
+        const raw = try wtb.http.client.postBinary(
+            allocator,
+            client_threaded.io(),
+            "http://127.0.0.1:39471/",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"makeAvailable\",\"params\":[],\"id\":1}",
+            &.{.{ .name = "content-type", .value = "application/json" }},
+        );
+        defer allocator.free(raw.body);
+        try testing.expectEqual(std.http.Status.unauthorized, raw.status);
+        try testing.expect(std.mem.indexOf(u8, raw.body, "Unauthorized") != null);
+    }
 
     try deleteTestDb(test_db_path);
 }
@@ -239,7 +328,7 @@ test "PendingSignActionsRepo save/get/delete + TTL expiry" {
 // Wallet integration: createAction persists a pending action when the repo
 // is configured; signAction/abortAction consume it.
 test "Wallet persists pending sign actions via repo" {
-    const allocator = std.heap.page_allocator;
+    const allocator = testing.allocator;
     const test_db_path = "/tmp/zig_wallet_test_pending_wallet.db";
     try deleteTestDb(test_db_path);
 
@@ -264,6 +353,9 @@ test "Wallet persists pending sign actions via repo" {
     });
     defer wallet.deinit();
 
+    const funding_txid = try funding.fundOutputs(&storage, allocator, .{ .identity_key = wallet.getPublicKey() }, 100_000, 1);
+    defer allocator.free(funding_txid);
+
     // createAction -> pending action saved under the storage reference.
     const create_result = try wallet.createAction(.{
         .description = "pending test",
@@ -275,6 +367,7 @@ test "Wallet persists pending sign actions via repo" {
         },
     });
     const ref = create_result.getReference() orelse return error.MissingReference;
+    defer create_result.deinit(allocator);
 
     {
         const action = try repo.get(ref);
@@ -285,7 +378,9 @@ test "Wallet persists pending sign actions via repo" {
     }
 
     // abortAction releases the pending action.
-    _ = try wallet.abortAction(ref);
+    var aborted = try wallet.abortAction(ref);
+    defer aborted.deinit();
+    try testing.expectEqualStrings("aborted", aborted.status().?);
     try testing.expectError(error.NotFound, repo.get(ref));
 
     try deleteTestDb(test_db_path);
