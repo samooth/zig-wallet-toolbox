@@ -158,11 +158,11 @@ test "StorageServer + RemoteStorageClient end-to-end over TCP" {
 
     // 3. createAction through the full RPC path.
     const auth = wtb.storage.types.AuthId{ .identity_key = &identity_hex };
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     try out0.put(allocator, "lockingScript", .{ .string = "76a91489abcdefabbaabbaabbaabbaabbaabba88ac" });
     try out0.put(allocator, "satoshis", .{ .integer = 1000 });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     var args_obj = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     defer args_obj.deinit(allocator);
     try args_obj.put(allocator, "description", .{ .string = "remote e2e" });

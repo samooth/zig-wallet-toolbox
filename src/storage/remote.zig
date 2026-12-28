@@ -82,10 +82,10 @@ pub const RemoteStorageClient = struct {
         const auth_json = try self.buildAuthJson(auth);
         defer util.freeJsonValue(self.allocator, auth_json);
 
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(auth_json);
-        if (args) |a| try params.array.append(a);
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, auth_json);
+        if (args) |a| try util.jsonArrayAppend(&params.array, self.allocator, a);
 
         return self.rpcCall(allocator, method, params);
     }
@@ -100,7 +100,7 @@ pub const RemoteStorageClient = struct {
             .array => |arr| {
                 for (arr.items) |item| self.freeResult(allocator, item);
                 var arr_mut = arr;
-                arr_mut.deinit();
+                util.jsonArrayDeinit(&arr_mut, allocator);
             },
             .object => |obj| {
                 var it = obj.iterator();
@@ -116,15 +116,15 @@ pub const RemoteStorageClient = struct {
     }
 
     pub fn makeAvailable(self: *RemoteStorageClient, allocator: std.mem.Allocator) anyerror!std.json.Value {
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
         return self.rpcCall(allocator, "makeAvailable", params);
     }
 
     pub fn migrate(self: *RemoteStorageClient, allocator: std.mem.Allocator, storage_name: []const u8) anyerror![]const u8 {
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(.{ .string = storage_name });
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, .{ .string = storage_name });
 
         const result = try self.rpcCall(allocator, "migrate", params);
         return switch (result) {
@@ -134,9 +134,9 @@ pub const RemoteStorageClient = struct {
     }
 
     pub fn findOrInsertUser(self: *RemoteStorageClient, allocator: std.mem.Allocator, identity_key: []const u8) anyerror!std.json.Value {
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(.{ .string = identity_key });
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, .{ .string = identity_key });
 
         return self.rpcCall(allocator, "findOrInsertUser", params);
     }
@@ -171,9 +171,9 @@ pub const RemoteStorageClient = struct {
         const auth_json = try self.buildAuthJson(auth);
         defer util.freeJsonValue(self.allocator, auth_json);
 
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(auth_json);
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, auth_json);
 
         var args = try std.json.ObjectMap.init(self.allocator, &[_][]const u8{}, &[_]std.json.Value{});
         defer args.deinit(self.allocator);
@@ -181,7 +181,7 @@ pub const RemoteStorageClient = struct {
         const output = try std.fmt.allocPrint(self.allocator, "{s}.{d}", .{ txid, vout });
         defer self.allocator.free(output);
         try args.put(self.allocator, "output", .{ .string = output });
-        try params.array.append(.{ .object = args });
+        try util.jsonArrayAppend(&params.array, self.allocator, .{ .object = args });
 
         const result = try self.rpcCall(allocator, "relinquishOutput", params);
         return switch (result) {
@@ -194,16 +194,16 @@ pub const RemoteStorageClient = struct {
         const auth_json = try self.buildAuthJson(auth);
         defer util.freeJsonValue(self.allocator, auth_json);
 
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(auth_json);
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, auth_json);
 
-        var arr = std.json.Array.init(self.allocator);
-        defer arr.deinit();
+        var arr = util.jsonArrayInit(self.allocator);
+        defer util.jsonArrayDeinit(&arr, self.allocator);
         for (shares) |s| {
-            try arr.append(.{ .string = s });
+            try util.jsonArrayAppend(&arr, self.allocator, .{ .string = s });
         }
-        try params.array.append(.{ .array = arr });
+        try util.jsonArrayAppend(&params.array, self.allocator, .{ .array = arr });
 
         _ = try self.rpcCall(allocator, "storeKeyShares", params);
     }
@@ -224,9 +224,9 @@ pub const RemoteStorageClient = struct {
         const auth_json = try self.buildAuthJson(auth);
         defer util.freeJsonValue(self.allocator, auth_json);
 
-        var params = std.json.Value{ .array = std.json.Array.init(self.allocator) };
-        defer params.array.deinit();
-        try params.array.append(auth_json);
+        var params = std.json.Value{ .array = util.jsonArrayInit(self.allocator) };
+        defer util.jsonArrayDeinit(&params.array, self.allocator);
+        try util.jsonArrayAppend(&params.array, self.allocator, auth_json);
 
         const result = try self.rpcCall(allocator, "loadKeyShares", params);
         defer self.freeResult(allocator, result);

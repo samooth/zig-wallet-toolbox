@@ -33,8 +33,8 @@ fn identityHex(allocator: std.mem.Allocator, private_key: ec.PrivateKey) ![]u8 {
 }
 
 fn stringArray(allocator: std.mem.Allocator, items: []const []const u8) !std.json.Array {
-    var arr = std.json.Array.init(allocator);
-    for (items) |s| try arr.append(.{ .string = s });
+    var arr = wtb.util.jsonArrayInit(allocator);
+    for (items) |s| try wtb.util.jsonArrayAppend(&arr, allocator, .{ .string = s });
     return arr;
 }
 
@@ -67,14 +67,14 @@ fn internalizeDummy(
     defer allocator.free(beef_hex_buf);
     const beef_hex = try bsvz.primitives.hex.encodeLower(beef_bytes, beef_hex_buf);
 
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var args_obj = try emptyObject(allocator);
     // The args tree borrows string values and owns keys/arrays.
     defer util.deinitJsonArgs(allocator, .{ .object = args_obj });
     for (declared) |idx| {
         var meta = try emptyObject(allocator);
         try util.jsonPut(&meta, allocator, "outputIndex", .{ .integer = idx });
-        try outputs_arr.append(.{ .object = meta });
+        try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = meta });
     }
     try util.jsonPut(&args_obj, allocator, "tx", .{ .string = beef_hex });
     try util.jsonPut(&args_obj, allocator, "trustUnverified", .{ .bool = true });

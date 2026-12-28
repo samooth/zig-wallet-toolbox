@@ -59,9 +59,9 @@ pub const ListOutputsArgs = struct {
             try util.jsonPut(&obj, allocator, "basket", .{ .string = basket });
         }
         if (self.tags.len > 0) {
-            var arr = std.json.Array.init(allocator);
+            var arr = util.jsonArrayInit(allocator);
             for (self.tags) |tag| {
-                try arr.append(.{ .string = tag });
+                try util.jsonArrayAppend(&arr, allocator, .{ .string = tag });
             }
             try util.jsonPut(&obj, allocator, "tags", .{ .array = arr });
         }
@@ -119,9 +119,9 @@ pub const ListActionsArgs = struct {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         errdefer obj.deinit(allocator);
         if (self.labels.len > 0) {
-            var arr = std.json.Array.init(allocator);
+            var arr = util.jsonArrayInit(allocator);
             for (self.labels) |label| {
-                try arr.append(.{ .string = label });
+                try util.jsonArrayAppend(&arr, allocator, .{ .string = label });
             }
             try util.jsonPut(&obj, allocator, "labels", .{ .array = arr });
         }

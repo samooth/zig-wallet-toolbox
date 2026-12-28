@@ -41,11 +41,11 @@ pub fn fundOutputs(
     var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     defer util.deinitJsonArgs(allocator, .{ .object = args_obj });
 
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     for (0..count) |i| {
         var meta = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         try util.jsonPut(&meta, allocator, "outputIndex", .{ .integer = @intCast(i) });
-        try outputs_arr.append(.{ .object = meta });
+        try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = meta });
     }
     try util.jsonPut(&args_obj, allocator, "tx", .{ .string = beef_hex });
     try util.jsonPut(&args_obj, allocator, "trustUnverified", .{ .bool = true });

@@ -25,14 +25,14 @@ pub const AuthFetch = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     private_key: PrivateKey,
-    peers: std.StringHashMap(Peer),
+    peers: std.StringHashMapUnmanaged(Peer),
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, private_key: PrivateKey) AuthFetch {
         return .{
             .allocator = allocator,
             .io = io,
             .private_key = private_key,
-            .peers = std.StringHashMap(Peer).init(allocator),
+            .peers = .empty,
         };
     }
 
@@ -42,7 +42,7 @@ pub const AuthFetch = struct {
             self.allocator.free(entry.key_ptr.*);
             entry.value_ptr.deinit();
         }
-        self.peers.deinit();
+        self.peers.deinit(self.allocator);
     }
 
     pub fn get(self: *AuthFetch, url: []const u8) !AuthResponse {
@@ -126,7 +126,7 @@ pub const AuthFetch = struct {
         errdefer self.allocator.free(owned_origin);
 
         const p = try Peer.init(self.allocator, self.private_key, owned_origin, self.io);
-        try self.peers.put(owned_origin, p);
+        try self.peers.put(self.allocator, owned_origin, p);
         return self.peers.getPtr(owned_origin).?;
     }
 

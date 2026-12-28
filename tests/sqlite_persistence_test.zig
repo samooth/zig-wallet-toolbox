@@ -462,14 +462,14 @@ test "SqliteStorageClient internalizeAction records outputs and known_tx" {
 
     // Build internalizeAction args: BRC-100 outputs declare which tx outputs
     // to internalize by index: { tx: <beef hex>, outputs: [{outputIndex, basket}] }
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try out0.put(allocator, "outputIndex", .{ .integer = 0 });
     try out0.put(allocator, "basket", .{ .string = "default" });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     var out1 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try out1.put(allocator, "outputIndex", .{ .integer = 1 });
-    try outputs_arr.append(.{ .object = out1 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out1 });
     var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try args_obj.put(allocator, "tx", .{ .string = beef_hex });
     try args_obj.put(allocator, "trustUnverified", .{ .bool = true }); // storage-recording test; verification covered separately
@@ -698,13 +698,13 @@ test "relinquishOutput clears the output basket" {
     defer allocator.free(beef_hex_buf);
     const beef_hex = try bsvz.primitives.hex.encodeLower(beef_bytes, beef_hex_buf);
 
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try out0.put(allocator, "outputIndex", .{ .integer = 0 });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     var out1 = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try out1.put(allocator, "outputIndex", .{ .integer = 1 });
-    try outputs_arr.append(.{ .object = out1 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out1 });
 
     var args_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
     try args_obj.put(allocator, "tx", .{ .string = beef_hex });

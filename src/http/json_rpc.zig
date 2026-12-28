@@ -1,4 +1,5 @@
 const std = @import("std");
+const util = @import("../util.zig");
 
 pub const RpcError = struct {
     code: i32,
@@ -93,8 +94,8 @@ pub fn deepCopyValue(allocator: std.mem.Allocator, value: std.json.Value) !std.j
         .null, .bool, .integer, .float, .number_string => value,
         .string => |s| .{ .string = try allocator.dupe(u8, s) },
         .array => |arr| blk: {
-            var copy = std.json.Array.init(allocator);
-            try copy.ensureTotalCapacity(arr.items.len);
+            var copy = util.jsonArrayInit(allocator);
+            try util.jsonArrayEnsureTotalCapacity(&copy, allocator, arr.items.len);
             for (arr.items) |item| {
                 copy.appendAssumeCapacity(try deepCopyValue(allocator, item));
             }

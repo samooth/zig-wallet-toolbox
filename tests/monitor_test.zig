@@ -55,11 +55,11 @@ test "Monitor: failAbandoned marks stale unprocessed txs failed" {
     // Create two outgoing actions (status 'unsigned' from createAction).
     var args_obj = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     defer wtb.util.deinitJsonArgs(allocator, .{ .object = args_obj });
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     try wtb.util.jsonPut(&out0, allocator, "lockingScript", .{ .string = "76a91489abcdefabbaabbaabbaabbaabbaabba88ac" });
     try wtb.util.jsonPut(&out0, allocator, "satoshis", .{ .integer = 1000 });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     try wtb.util.jsonPut(&args_obj, allocator, "description", .{ .string = "monitor test" });
     try wtb.util.jsonPut(&args_obj, allocator, "outputs", .{ .array = outputs_arr });
     const create_result = try storage_client.createAction(allocator, auth, .{ .object = args_obj });
@@ -135,11 +135,11 @@ test "Monitor: unfailChecker rechecks and re-fails unknown txs" {
     // (needed for the on-chain recheck).
     var args_obj = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     defer wtb.util.deinitJsonArgs(allocator, .{ .object = args_obj });
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     try wtb.util.jsonPut(&out0, allocator, "lockingScript", .{ .string = "76a91489abcdefabbaabbaabbaabbaabbaabba88ac" });
     try wtb.util.jsonPut(&out0, allocator, "satoshis", .{ .integer = 1000 });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     try wtb.util.jsonPut(&args_obj, allocator, "description", .{ .string = "unfail test" });
     try wtb.util.jsonPut(&args_obj, allocator, "outputs", .{ .array = outputs_arr });
     const create_result = try storage_client.createAction(allocator, auth, .{ .object = args_obj });
@@ -203,11 +203,11 @@ test "Monitor: sendWaiting respects the rebroadcast attempt cap" {
     // beef row already at the attempt cap.
     var args_obj = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     defer wtb.util.deinitJsonArgs(allocator, .{ .object = args_obj });
-    var outputs_arr = std.json.Array.init(allocator);
+    var outputs_arr = wtb.util.jsonArrayInit(allocator);
     var out0 = try std.json.ObjectMap.init(allocator, &.{}, &.{});
     try wtb.util.jsonPut(&out0, allocator, "lockingScript", .{ .string = "76a91489abcdefabbaabbaabbaabbaabbaabba88ac" });
     try wtb.util.jsonPut(&out0, allocator, "satoshis", .{ .integer = 1000 });
-    try outputs_arr.append(.{ .object = out0 });
+    try wtb.util.jsonArrayAppend(&outputs_arr, allocator, .{ .object = out0 });
     try wtb.util.jsonPut(&args_obj, allocator, "description", .{ .string = "send test" });
     try wtb.util.jsonPut(&args_obj, allocator, "outputs", .{ .array = outputs_arr });
     const create_result = try storage_client.createAction(allocator, auth, .{ .object = args_obj });

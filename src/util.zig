@@ -88,6 +88,66 @@ pub fn jsonPut(obj: *std.json.ObjectMap, allocator: std.mem.Allocator, key: []co
     };
 }
 
+/// Zig master (0.18-dev) made std.json.Array (ArrayList) unmanaged; 0.16/0.17
+/// use the managed form. Each helper picks the right implementation at comptime
+/// so only the matching branch is compiled (avoids dead-branch type errors).
+const json_array_unmanaged = @hasDecl(std.json.Array, "empty");
+
+pub const jsonArrayInit = if (json_array_unmanaged)
+    struct {
+        fn f(_: std.mem.Allocator) std.json.Array {
+            return .empty;
+        }
+    }.f
+else
+    struct {
+        fn f(allocator: std.mem.Allocator) std.json.Array {
+            return std.json.Array.init(allocator);
+        }
+    }.f;
+
+pub const jsonArrayDeinit = if (json_array_unmanaged)
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator) void {
+            arr.deinit(allocator);
+        }
+    }.f
+else
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator) void {
+            _ = allocator;
+            arr.deinit();
+        }
+    }.f;
+
+pub const jsonArrayAppend = if (json_array_unmanaged)
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator, item: std.json.Value) !void {
+            try arr.append(allocator, item);
+        }
+    }.f
+else
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator, item: std.json.Value) !void {
+            _ = allocator;
+            try arr.append(item);
+        }
+    }.f;
+
+pub const jsonArrayEnsureTotalCapacity = if (json_array_unmanaged)
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator, n: usize) !void {
+            try arr.ensureTotalCapacity(allocator, n);
+        }
+    }.f
+else
+    struct {
+        fn f(arr: *std.json.Array, allocator: std.mem.Allocator, n: usize) !void {
+            _ = allocator;
+            try arr.ensureTotalCapacity(n);
+        }
+    }.f;
+
 /// Release a JSON argument tree built by the `toJson` helpers: object keys are
 /// owned (via `jsonPut` or dynamic `put`), string values are borrowed from the
 /// caller's args, and arrays/objects are owned. Frees keys, maps and array
@@ -97,7 +157,7 @@ pub fn deinitJsonArgs(allocator: std.mem.Allocator, value: std.json.Value) void 
         .array => |arr| {
             for (arr.items) |item| deinitJsonArgs(allocator, item);
             var mut = arr;
-            mut.deinit();
+            jsonArrayDeinit(&mut, allocator);
         },
         .object => |obj| {
             var it = obj.iterator();
@@ -122,7 +182,7 @@ pub fn freeJsonValue(allocator: std.mem.Allocator, value: std.json.Value) void {
         .array => |arr| {
             for (arr.items) |item| freeJsonValue(allocator, item);
             var arr_mut = arr;
-            arr_mut.deinit();
+            jsonArrayDeinit(&arr_mut, allocator);
         },
         .object => |obj| {
             var it = obj.iterator();

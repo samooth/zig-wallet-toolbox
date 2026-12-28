@@ -129,8 +129,8 @@ test "SqliteStorageClient certificates: acquire, list/filter, relinquish" {
         var filter = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         defer util.deinitJsonArgs(allocator, .{ .object = filter });
         try util.jsonPut(&filter, allocator, "types", .{ .array = blk: {
-            var arr = std.json.Array.init(allocator);
-            try arr.append(.{ .string = cert1.type });
+            var arr = wtb.util.jsonArrayInit(allocator);
+            try wtb.util.jsonArrayAppend(&arr, allocator, .{ .string = cert1.type });
             break :blk arr;
         } });
         const by_type = try client.listCertificates(allocator, auth, .{ .object = filter });
@@ -143,8 +143,8 @@ test "SqliteStorageClient certificates: acquire, list/filter, relinquish" {
         var filter = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         defer util.deinitJsonArgs(allocator, .{ .object = filter });
         try util.jsonPut(&filter, allocator, "certifiers", .{ .array = blk: {
-            var arr = std.json.Array.init(allocator);
-            try arr.append(.{ .string = cert1.certifier });
+            var arr = wtb.util.jsonArrayInit(allocator);
+            try wtb.util.jsonArrayAppend(&arr, allocator, .{ .string = cert1.certifier });
             break :blk arr;
         } });
         try util.jsonPut(&filter, allocator, "limit", .{ .integer = 1 });

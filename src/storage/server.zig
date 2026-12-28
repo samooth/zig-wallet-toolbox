@@ -54,7 +54,7 @@ pub const StorageServer = struct {
     /// v1 keeps one active session per identity: a client identity that
     /// re-handshakes replaces its nonces (concurrent connections sharing an
     /// identity would rotate against each other).
-    sessions: std.StringHashMap(Session),
+    sessions: std.StringHashMapUnmanaged(Session),
     listener: ?std.Io.net.Server = null,
     next_rpc_id: u32 = 1,
     /// Serializes storage dispatch across connection threads: the SQLite
@@ -115,7 +115,7 @@ pub const StorageServer = struct {
             .storage = storage,
             .private_key = private_key,
             .identity_key_hex = identity_hex,
-            .sessions = std.StringHashMap(Session).init(allocator),
+            .sessions = .empty,
         };
     }
 
@@ -127,7 +127,7 @@ pub const StorageServer = struct {
             self.allocator.free(entry.value_ptr.server_nonce);
             self.allocator.free(entry.value_ptr.client_nonce);
         }
-        self.sessions.deinit();
+        self.sessions.deinit(self.allocator);
     }
 
     /// Bind and listen on `address`; serve connections sequentially until
@@ -147,13 +147,11 @@ pub const StorageServer = struct {
         // would deadlock the second connection.
         while (true) {
             var listener = self.listener orelse return; // stopped
-            const stream = listener.accept(io) catch |err| switch (err) {
-                error.SocketNotListening => return,
-                error.WouldBlock => continue,
-                else => {
-                    log.warn("accept failed", .{ .err = @errorName(err) });
-                    continue;
-                },
+            const stream = listener.accept(io) catch |err| {
+                if (std.mem.eql(u8, @errorName(err), "WouldBlock")) continue;
+                if (err == error.SocketNotListening) return;
+                log.warn("accept failed", .{ .err = @errorName(err) });
+                continue;
             };
 
             const ConnCtx = struct {
@@ -576,7 +574,7 @@ pub const StorageServer = struct {
             self.allocator.free(session.server_nonce);
             self.allocator.free(session.client_nonce);
         }
-        try self.sessions.put(key, session);
+        try self.sessions.put(self.allocator, key, session);
     }
 
     fn dispatch(self: *StorageServer, allocator: std.mem.Allocator, method: []const u8, params: std.json.Value) anyerror!std.json.Value {
@@ -654,11 +652,11 @@ pub const StorageServer = struct {
                 for (loaded) |sv| allocator.free(sv);
                 allocator.free(loaded);
             }
-            var arr = std.json.Array.init(allocator);
-            errdefer arr.deinit();
+            var arr = util.jsonArrayInit(allocator);
+            errdefer util.jsonArrayDeinit(&arr, allocator);
             for (loaded) |sv| {
                 // Duplicate: the JSON result outlives the loaded strings.
-                try arr.append(.{ .string = try allocator.dupe(u8, sv) });
+                try util.jsonArrayAppend(&arr, allocator, .{ .string = try allocator.dupe(u8, sv) });
             }
             return .{ .array = arr };
         } else if (std.mem.eql(u8, method, "migrate")) {

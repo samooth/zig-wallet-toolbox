@@ -15,24 +15,24 @@ pub const CreateActionArgs = struct {
 
         try util.jsonPut(&obj, allocator, "description", .{ .string = self.description });
 
-        var outputs_arr = std.json.Array.init(allocator);
+        var outputs_arr = util.jsonArrayInit(allocator);
         for (self.outputs) |output| {
-            try outputs_arr.append(try output.toJson(allocator));
+            try util.jsonArrayAppend(&outputs_arr, allocator, try output.toJson(allocator));
         }
         try util.jsonPut(&obj, allocator, "outputs", .{ .array = outputs_arr });
 
         if (self.inputs) |inputs| {
-            var inputs_arr = std.json.Array.init(allocator);
+            var inputs_arr = util.jsonArrayInit(allocator);
             for (inputs) |input| {
-                try inputs_arr.append(try input.toJson(allocator));
+                try util.jsonArrayAppend(&inputs_arr, allocator, try input.toJson(allocator));
             }
             try util.jsonPut(&obj, allocator, "inputs", .{ .array = inputs_arr });
         }
 
         if (self.labels) |labels| {
-            var labels_arr = std.json.Array.init(allocator);
+            var labels_arr = util.jsonArrayInit(allocator);
             for (labels) |label| {
-                try labels_arr.append(.{ .string = label });
+                try util.jsonArrayAppend(&labels_arr, allocator, .{ .string = label });
             }
             try util.jsonPut(&obj, allocator, "labels", .{ .array = labels_arr });
         }
@@ -63,9 +63,9 @@ pub const ActionOutput = struct {
             try util.jsonPut(&obj, allocator, "basket", .{ .string = basket });
         }
         if (self.tags) |tags| {
-            var tags_arr = std.json.Array.init(allocator);
+            var tags_arr = util.jsonArrayInit(allocator);
             for (tags) |tag| {
-                try tags_arr.append(.{ .string = tag });
+                try util.jsonArrayAppend(&tags_arr, allocator, .{ .string = tag });
             }
             try util.jsonPut(&obj, allocator, "tags", .{ .array = tags_arr });
         }
@@ -131,9 +131,9 @@ pub const CreateActionOptions = struct {
             try util.jsonPut(&obj, allocator, "changeLockingScript", .{ .string = script });
         }
         if (self.send_with) |send_with| {
-            var arr = std.json.Array.init(allocator);
+            var arr = util.jsonArrayInit(allocator);
             for (send_with) |txid| {
-                try arr.append(.{ .string = txid });
+                try util.jsonArrayAppend(&arr, allocator, .{ .string = txid });
             }
             try util.jsonPut(&obj, allocator, "sendWith", .{ .array = arr });
         }
@@ -266,9 +266,9 @@ pub const SignActionOptions = struct {
             try util.jsonPut(&obj, allocator, "noSend", .{ .bool = v });
         }
         if (self.send_with) |send_with| {
-            var arr = std.json.Array.init(allocator);
+            var arr = util.jsonArrayInit(allocator);
             for (send_with) |txid| {
-                try arr.append(.{ .string = txid });
+                try util.jsonArrayAppend(&arr, allocator, .{ .string = txid });
             }
             try util.jsonPut(&obj, allocator, "sendWith", .{ .array = arr });
         }

@@ -78,8 +78,8 @@ pub const Certificate = struct {
         try util.jsonPut(&obj, allocator, "revocationOutpoint", .{ .string = self.revocation_outpoint });
         try util.jsonPut(&obj, allocator, "signature", .{ .string = self.signature });
 
-        var fields = std.json.Array.init(allocator);
-        errdefer fields.deinit();
+        var fields = util.jsonArrayInit(allocator);
+        errdefer util.jsonArrayDeinit(&fields, allocator);
         for (self.fields) |field| {
             var field_obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
             errdefer field_obj.deinit(allocator);
@@ -88,7 +88,7 @@ pub const Certificate = struct {
             if (field.encrypted) {
                 try util.jsonPut(&field_obj, allocator, "encrypted", .{ .bool = true });
             }
-            try fields.append(.{ .object = field_obj });
+            try util.jsonArrayAppend(&fields, allocator, .{ .object = field_obj });
         }
         try util.jsonPut(&obj, allocator, "fields", .{ .array = fields });
 

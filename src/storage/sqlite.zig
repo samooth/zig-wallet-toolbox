@@ -816,14 +816,14 @@ pub const SqliteStorageClient = struct {
 
     /// Tags attached to an output, as a JSON array owned by `allocator`.
     fn getOutputTags(self: *SqliteStorageClient, allocator: std.mem.Allocator, output_id: u32) !std.json.Array {
-        var tags = std.json.Array.init(allocator);
-        errdefer tags.deinit();
+        var tags = util.jsonArrayInit(allocator);
+        errdefer util.jsonArrayDeinit(&tags, allocator);
         const TagRow = struct { name: []const u8 };
         var stmt = try self.db.prepare("SELECT t.name FROM tags t JOIN output_tags ot ON ot.tag_id = t.id WHERE ot.output_id = ?");
         defer stmt.deinit();
         var iter = try stmt.iteratorAlloc(TagRow, allocator, .{output_id});
         while (try iter.nextAlloc(allocator, .{})) |row| {
-            tags.append(.{ .string = row.name }) catch |err| {
+            util.jsonArrayAppend(&tags, allocator, .{ .string = row.name }) catch |err| {
                 allocator.free(row.name);
                 return err;
             };
@@ -914,10 +914,10 @@ pub const SqliteStorageClient = struct {
             try collected.append(allocator, .{ .object = obj });
         }
 
-        var outputs_array = json.Array.init(allocator);
+        var outputs_array = util.jsonArrayInit(allocator);
         errdefer {
             for (outputs_array.items) |item| util.freeJsonValue(allocator, item);
-            outputs_array.deinit();
+            util.jsonArrayDeinit(&outputs_array, allocator);
         }
 
         var total: u64 = 0;
@@ -928,13 +928,13 @@ pub const SqliteStorageClient = struct {
                 total += 1;
                 if (total <= offset) continue;
                 if (emitted >= limit) continue;
-                try outputs_array.append(item);
+                try util.jsonArrayAppend(&outputs_array, allocator, item);
                 collected.items[i] = .null; // ownership moved
                 emitted += 1;
             }
         } else {
             for (collected.items, 0..) |item, i| {
-                try outputs_array.append(item);
+                try util.jsonArrayAppend(&outputs_array, allocator, item);
                 collected.items[i] = .null;
             }
             const count_sql = try select.countSql();
@@ -985,10 +985,10 @@ pub const SqliteStorageClient = struct {
         // Status values come from a fixed constant set (no user input), so
         // inlining them as SQL literals is safe and keeps user_id/limit/offset
         // as named bind parameters.
-        var actions_array = json.Array.init(allocator);
+        var actions_array = util.jsonArrayInit(allocator);
         errdefer {
             for (actions_array.items) |item| util.freeJsonValue(allocator, item);
-            actions_array.deinit();
+            util.jsonArrayDeinit(&actions_array, allocator);
         }
 
         var select = query_mod.Select.init(allocator, "transactions", "id, user_id, status, reference, is_outgoing, satoshis, description, version, lock_time, txid, input_beef, created_at, updated_at");
@@ -1074,7 +1074,7 @@ pub const SqliteStorageClient = struct {
             try util.jsonPut(&obj, allocator, "satoshis", .{ .integer = row.satoshis });
             try util.jsonPut(&obj, allocator, "description", .{ .string = try allocator.dupe(u8, row.description orelse "") });
             if (row.txid) |txid| try util.jsonPut(&obj, allocator, "txid", .{ .string = try allocator.dupe(u8, txid) });
-            try actions_array.append(.{ .object = obj });
+            try util.jsonArrayAppend(&actions_array, allocator, .{ .object = obj });
             emitted += 1;
         }
 
@@ -1137,12 +1137,12 @@ pub const SqliteStorageClient = struct {
             // Find the tx that is not consumed as an input by another tx.
             var it = parsed.beef.transactions.iterator();
             var candidate: ?bsvz.primitives.chainhash.Hash = null;
-            var input_txids = std.AutoHashMap([32]u8, void).init(self.allocator);
-            defer input_txids.deinit();
+            var input_txids: std.AutoHashMapUnmanaged([32]u8, void) = .empty;
+            defer input_txids.deinit(self.allocator);
             while (it.next()) |entry| {
                 if (entry.value_ptr.transaction) |tx| {
                     for (tx.inputs) |input| {
-                        try input_txids.put(input.previous_outpoint.txid.bytes, {});
+                        try input_txids.put(self.allocator, input.previous_outpoint.txid.bytes, {});
                     }
                 }
             }
@@ -1409,8 +1409,8 @@ pub const SqliteStorageClient = struct {
 
     /// Certificate fields as a JSON array owned by `allocator`.
     fn getCertificateFields(self: *SqliteStorageClient, allocator: std.mem.Allocator, certificate_id: u32) !std.json.Array {
-        var fields = std.json.Array.init(allocator);
-        errdefer fields.deinit();
+        var fields = util.jsonArrayInit(allocator);
+        errdefer util.jsonArrayDeinit(&fields, allocator);
 
         const FieldRow = struct { name: []const u8, value: []const u8, encrypted: bool };
         var stmt = try self.db.prepare("SELECT name, value, encrypted FROM certificate_fields WHERE certificate_id = ? ORDER BY id");
@@ -1423,7 +1423,7 @@ pub const SqliteStorageClient = struct {
             try util.jsonPut(&field_obj, allocator, "name", .{ .string = try allocator.dupe(u8, row.name) });
             try util.jsonPut(&field_obj, allocator, "value", .{ .string = try allocator.dupe(u8, row.value) });
             if (row.encrypted) try util.jsonPut(&field_obj, allocator, "encrypted", .{ .bool = true });
-            try fields.append(.{ .object = field_obj });
+            try util.jsonArrayAppend(&fields, allocator, .{ .object = field_obj });
         }
         return fields;
     }
@@ -1557,10 +1557,10 @@ pub const SqliteStorageClient = struct {
         };
         select.paginate(limit, offset);
 
-        var certificates_array = json.Array.init(allocator);
+        var certificates_array = util.jsonArrayInit(allocator);
         errdefer {
             for (certificates_array.items) |item| util.freeJsonValue(allocator, item);
-            certificates_array.deinit();
+            util.jsonArrayDeinit(&certificates_array, allocator);
         }
 
         const sql = try select.sql();
@@ -1570,7 +1570,7 @@ pub const SqliteStorageClient = struct {
         var iter = try stmt.iteratorAlloc(CertificateRow, allocator, select.params());
         while (try iter.nextAlloc(allocator, .{})) |row| {
             defer util.freeAllocatedFields(allocator, row);
-            try certificates_array.append(try self.certificateToJson(allocator, row));
+            try util.jsonArrayAppend(&certificates_array, allocator, try self.certificateToJson(allocator, row));
         }
 
         const count_sql = try select.countSql();

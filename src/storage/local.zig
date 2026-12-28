@@ -22,12 +22,12 @@ const certificates_mod = @import("certificates.zig");
 pub const LocalStorageClient = struct {
     allocator: std.mem.Allocator,
     // In-memory storage
-    users: std.StringHashMap(UserData),
-    actions: std.StringHashMap(ActionData),
-    outputs: std.StringHashMap(OutputData),
-    key_shares: std.StringHashMap([]u8),
+    users: std.StringHashMapUnmanaged(UserData),
+    actions: std.StringHashMapUnmanaged(ActionData),
+    outputs: std.StringHashMapUnmanaged(OutputData),
+    key_shares: std.StringHashMapUnmanaged([]u8),
     /// Keyed by "identity|type|serial|certifier"; each record owns its copy.
-    certificates: std.StringHashMap(CertRecord),
+    certificates: std.StringHashMapUnmanaged(CertRecord),
 
     const UserData = struct {
         identity_key: []u8,
@@ -54,11 +54,11 @@ pub const LocalStorageClient = struct {
     pub fn init(allocator: std.mem.Allocator) LocalStorageClient {
         return LocalStorageClient{
             .allocator = allocator,
-            .users = std.StringHashMap(UserData).init(allocator),
-            .actions = std.StringHashMap(ActionData).init(allocator),
-            .outputs = std.StringHashMap(OutputData).init(allocator),
-            .key_shares = std.StringHashMap([]u8).init(allocator),
-            .certificates = std.StringHashMap(CertRecord).init(allocator),
+            .users = .empty,
+            .actions = .empty,
+            .outputs = .empty,
+            .key_shares = .empty,
+            .certificates = .empty,
         };
     }
 
@@ -75,7 +75,7 @@ pub const LocalStorageClient = struct {
             .is_new = true,
         };
         errdefer self.allocator.free(user.identity_key);
-        try self.users.put(key, user);
+        try self.users.put(self.allocator, key, user);
         return self.users.getPtr(key).?;
     }
 
@@ -84,7 +84,7 @@ pub const LocalStorageClient = struct {
             return out;
         }
         var obj = try std.json.ObjectMap.init(self.allocator, &[_][]const u8{}, &[_]std.json.Value{});
-        try util.jsonPut(&obj, self.allocator, "outputs", .{ .array = std.json.Array.init(self.allocator) });
+        try util.jsonPut(&obj, self.allocator, "outputs", .{ .array = util.jsonArrayInit(self.allocator) });
         const data = OutputData{
             .identity_key = try self.allocator.dupe(u8, identity_key),
             .outputs = .{ .object = obj },
@@ -95,14 +95,14 @@ pub const LocalStorageClient = struct {
         }
         const key = try self.allocator.dupe(u8, identity_key);
         errdefer self.allocator.free(key);
-        try self.outputs.put(key, data);
+        try self.outputs.put(self.allocator, key, data);
         return self.outputs.getPtr(identity_key).?;
     }
 
     fn getOrCreateActions(_: *LocalStorageClient, allocator: std.mem.Allocator, _: []const u8) !std.json.Value {
         // For simplicity, return empty actions array
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
-        try util.jsonPut(&obj, allocator, "actions", .{ .array = std.json.Array.init(allocator) });
+        try util.jsonPut(&obj, allocator, "actions", .{ .array = util.jsonArrayInit(allocator) });
         return .{ .object = obj };
     }
 
@@ -146,7 +146,7 @@ pub const LocalStorageClient = struct {
             .created_at = util.nowSecs(),
         };
         const key = try self.allocator.dupe(u8, reference);
-        self.actions.put(key, action) catch |err| {
+        self.actions.put(self.allocator, key, action) catch |err| {
             self.allocator.free(key);
             self.allocator.free(action.identity_key);
             util.freeJsonValue(self.allocator, action.args);
@@ -210,7 +210,7 @@ pub const LocalStorageClient = struct {
         }
         const key = try self.allocator.dupe(u8, auth.identity_key);
         errdefer self.allocator.free(key);
-        try self.key_shares.put(key, owned);
+        try self.key_shares.put(self.allocator, key, owned);
     }
 
     pub fn loadKeyShares(self: *LocalStorageClient, allocator: std.mem.Allocator, auth: types.AuthId) ![][]u8 {
@@ -253,7 +253,7 @@ pub const LocalStorageClient = struct {
         } else {
             const owned_identity = try self.allocator.dupe(u8, auth.identity_key);
             errdefer self.allocator.free(owned_identity);
-            try self.certificates.put(key, .{ .identity_key = owned_identity, .cert = copied });
+            try self.certificates.put(self.allocator, key, .{ .identity_key = owned_identity, .cert = copied });
         }
         return .{ .object = obj };
     }
@@ -287,8 +287,8 @@ pub const LocalStorageClient = struct {
             break :blk 0;
         };
 
-        var certificates_array = std.json.Array.init(allocator);
-        errdefer certificates_array.deinit();
+        var certificates_array = util.jsonArrayInit(allocator);
+        errdefer util.jsonArrayDeinit(&certificates_array, allocator);
 
         var matched: usize = 0;
         var emitted: usize = 0;
@@ -303,7 +303,7 @@ pub const LocalStorageClient = struct {
             matched += 1;
             if (matched <= offset) continue;
             if (emitted >= limit) continue;
-            try certificates_array.append(try json_rpc.deepCopyValue(allocator, record.cert));
+            try util.jsonArrayAppend(&certificates_array, allocator, try json_rpc.deepCopyValue(allocator, record.cert));
             emitted += 1;
         }
 
@@ -369,7 +369,7 @@ pub const LocalStorageClient = struct {
             self.allocator.free(entry.key_ptr.*);
             self.allocator.free(entry.value_ptr.*.identity_key);
         }
-        self.users.deinit();
+        self.users.deinit(self.allocator);
 
         var actions_it = self.actions.iterator();
         while (actions_it.next()) |entry| {
@@ -378,7 +378,7 @@ pub const LocalStorageClient = struct {
             self.allocator.free(entry.value_ptr.*.identity_key);
             util.freeJsonValue(self.allocator, entry.value_ptr.*.args);
         }
-        self.actions.deinit();
+        self.actions.deinit(self.allocator);
 
         var outputs_it = self.outputs.iterator();
         while (outputs_it.next()) |entry| {
@@ -386,14 +386,14 @@ pub const LocalStorageClient = struct {
             self.allocator.free(entry.value_ptr.*.identity_key);
             util.freeJsonValue(self.allocator, entry.value_ptr.*.outputs);
         }
-        self.outputs.deinit();
+        self.outputs.deinit(self.allocator);
 
         var ks_it = self.key_shares.iterator();
         while (ks_it.next()) |entry| {
             self.allocator.free(entry.key_ptr.*);
             self.allocator.free(entry.value_ptr.*);
         }
-        self.key_shares.deinit();
+        self.key_shares.deinit(self.allocator);
 
         var cert_it = self.certificates.iterator();
         while (cert_it.next()) |entry| {
@@ -401,7 +401,7 @@ pub const LocalStorageClient = struct {
             self.allocator.free(entry.value_ptr.*.identity_key);
             util.freeJsonValue(self.allocator, entry.value_ptr.*.cert);
         }
-        self.certificates.deinit();
+        self.certificates.deinit(self.allocator);
     }
 
     pub fn storageProvider(self: *LocalStorageClient) WalletStorageProvider {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const util = @import("../util.zig");
 
 /// Serialize a list of key-share strings into a JSON array text (owned by allocator).
 /// Shares may contain non-UTF-8 bytes (the raw integrity field of the keyshares backup
@@ -13,14 +14,14 @@ pub fn serializeShares(allocator: std.mem.Allocator, shares: []const []const u8)
         encs.deinit(allocator);
     }
 
-    var arr = std.json.Array.init(allocator);
-    defer arr.deinit();
+    var arr = util.jsonArrayInit(allocator);
+    defer util.jsonArrayDeinit(&arr, allocator);
     for (shares) |s| {
         const enc_len = std.base64.standard.Encoder.calcSize(s.len);
         const enc = try allocator.alloc(u8, enc_len);
         try encs.append(allocator, enc);
         const enc_slice = std.base64.standard.Encoder.encode(enc, s);
-        try arr.append(.{ .string = enc_slice });
+        try util.jsonArrayAppend(&arr, allocator, .{ .string = enc_slice });
     }
 
     const val: std.json.Value = .{ .array = arr };

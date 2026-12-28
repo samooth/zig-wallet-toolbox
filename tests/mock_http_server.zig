@@ -99,9 +99,9 @@ pub const MockServer = struct {
     fn runLoop(self: *MockServer) void {
         defer self.listener.deinit(self.io);
         while (!self.stop_flag.load(.acquire)) {
-            const stream = self.listener.accept(self.io) catch |err| switch (err) {
-                error.WouldBlock => continue,
-                else => return,
+            const stream = self.listener.accept(self.io) catch |err| {
+                if (std.mem.eql(u8, @errorName(err), "WouldBlock")) continue;
+                return;
             };
             if (self.stop_flag.load(.acquire)) {
                 stream.close(self.io);
