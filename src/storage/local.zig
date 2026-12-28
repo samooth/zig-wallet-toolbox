@@ -28,6 +28,9 @@ pub const LocalStorageClient = struct {
     key_shares: std.StringHashMapUnmanaged([]u8),
     /// Keyed by "identity|type|serial|certifier"; each record owns its copy.
     certificates: std.StringHashMapUnmanaged(CertRecord),
+    /// Monotonic disambiguator for action references/txids generated within
+    /// the same millisecond.
+    next_action_seq: u64 = 0,
 
     const UserData = struct {
         identity_key: []u8,
@@ -59,6 +62,7 @@ pub const LocalStorageClient = struct {
             .outputs = .empty,
             .key_shares = .empty,
             .certificates = .empty,
+            .next_action_seq = 0,
         };
     }
 
@@ -127,7 +131,9 @@ pub const LocalStorageClient = struct {
     }
 
     pub fn createAction(self: *LocalStorageClient, allocator: std.mem.Allocator, auth: types.AuthId, args: std.json.Value) !std.json.Value {
-        const reference = try std.fmt.allocPrint(self.allocator, "ref_{d}", .{util.nowMilli()});
+        self.next_action_seq += 1;
+        const seq = self.next_action_seq;
+        const reference = try std.fmt.allocPrint(self.allocator, "ref_{d}_{d}", .{ util.nowMilli(), seq });
         errdefer self.allocator.free(reference);
 
         // Build the result before storing, so a failure leaves no half-inserted
@@ -135,7 +141,7 @@ pub const LocalStorageClient = struct {
         var obj = try std.json.ObjectMap.init(allocator, &[_][]const u8{}, &[_]std.json.Value{});
         errdefer obj.deinit(allocator);
         try util.jsonPut(&obj, allocator, "referenceNumber", .{ .string = try allocator.dupe(u8, reference) });
-        try util.jsonPut(&obj, allocator, "txid", .{ .string = try std.fmt.allocPrint(allocator, "local_tx_{d}", .{util.nowMilli()}) });
+        try util.jsonPut(&obj, allocator, "txid", .{ .string = try std.fmt.allocPrint(allocator, "local_tx_{d}_{d}", .{ util.nowMilli(), seq }) });
 
         // ActionData owns its slices; destroy() frees them. Deep-copy the args:
         // the caller frees its own copy as soon as this call returns.
@@ -145,6 +151,15 @@ pub const LocalStorageClient = struct {
             .args = try json_rpc.deepCopyValue(self.allocator, args),
             .created_at = util.nowSecs(),
         };
+        if (self.actions.getPtr(reference)) |existing| {
+            // Retain the existing map key (equal bytes) and replace the owned
+            // value without leaking the previous action.
+            self.allocator.free(existing.reference);
+            self.allocator.free(existing.identity_key);
+            util.freeJsonValue(self.allocator, existing.args);
+            existing.* = action;
+            return .{ .object = obj };
+        }
         const key = try self.allocator.dupe(u8, reference);
         self.actions.put(self.allocator, key, action) catch |err| {
             self.allocator.free(key);

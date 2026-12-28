@@ -159,10 +159,20 @@ test "LocalStorageClient results are fully owned and freeable" {
 
     const args = try makeArgs(allocator);
     // LocalStorageClient deep-copies the args: freeing ours right after the
-    // call must not affect the stored action.
+    // calls must not affect the stored actions.
     const created = try client.createAction(allocator, auth, args);
     defer client.freeResult(allocator, created);
+    // Back-to-back creates (same millisecond) must get unique references
+    // instead of overwriting each other in the action map.
+    const created_again = try client.createAction(allocator, auth, args);
+    defer client.freeResult(allocator, created_again);
     util.deinitJsonArgs(allocator, args);
+    const ref1 = created.object.get("referenceNumber").?.string;
+    const ref2 = created_again.object.get("referenceNumber").?.string;
+    try testing.expect(!std.mem.eql(u8, ref1, ref2));
+    const txid1 = created.object.get("txid").?.string;
+    const txid2 = created_again.object.get("txid").?.string;
+    try testing.expect(!std.mem.eql(u8, txid1, txid2));
 
     const outputs = try client.listOutputs(allocator, auth, .{ .null = {} });
     defer client.freeResult(allocator, outputs);
