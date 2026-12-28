@@ -24,6 +24,7 @@ The Zig Wallet Toolbox is a Zig-native implementation of the BRC-100 wallet inte
 | Module | Description |
 |--------|-------------|
 | **wallet** | Full BRC-100 wallet — action creation, signing, identity key derivation, output and action listing |
+| **permissions** | Per-app access control — hostname-normalized originator permissions for protocols, baskets, certificates, action labels and spending, with expiry, admin bypass, approval callback and an originator-aware `PermissionedWallet` wrapper |
 | **storage** | Pluggable persistence with a `WalletStorageManager` supporting active and backup providers (non-owning — callers keep ownership of their clients); ships with a `RemoteStorageClient` (JSON-RPC over authenticated HTTP), `LocalStorageClient` (in-memory, test/ephemeral use only — data is lost on exit), and `SqliteStorageClient` (file-backed SQLite with WAL mode, real `internalizeAction`, concurrent + crash-recovery-capable storage) |
 | **services** | Network layer — `OneSatServices` integrates Chaintracks (headers), Arcade (broadcast), BEEF (merkle proofs and raw tx), and TXO (UTXO lookups) |
 | **auth** | BRC-103/104 mutual authentication — `AuthFetch` handles peer sessions, nonce exchange, request/response payload signing, and authenticated HTTP transport |
@@ -32,7 +33,7 @@ The Zig Wallet Toolbox is a Zig-native implementation of the BRC-100 wallet inte
 
 ## Getting Started
 
-**Requirements:** Zig `0.16.0` or newer — CI continuously verifies both the latest stable release and current master (`0.17` dev).
+**Requirements:** Zig `0.16.0` or newer — CI verifies Zig `0.16.0` and `0.17.0` as required jobs, plus current master (`0.18` dev, nightly, non-blocking).
 
 Fetch the dependency:
 
@@ -253,6 +254,9 @@ The share format is `bsvz.primitives.keyshares` (base58-encoded points + thresho
 | `keymanagement.PrivilegedKeyManager.encrypt` / `.decrypt` | Wallet-level AES-GCM encrypt/decrypt of arbitrary data under the privileged key (also on `Wallet.encrypt` / `Wallet.decrypt`) |
 | `keymanagement.splitShares` / `keymanagement.reconstructSecret` | Low-level Shamir split/reconstruct helpers over `bsvz.primitives.keyshares` |
 | `monitor.Monitor` / `monitor.Daemon` | Background transaction lifecycle: proof lookup, waiting-tx rebroadcast (attempt-capped), abandonment, and unfail recovery — one `runOnce` pass or a scheduled loop |
+| `permissions.PermissionsManager` | In-memory v1 permission grants scoped by normalized originator for protocols, baskets, certificates, action labels and spending; config flags, expiry, admin bypass, reserved-name protection, approval callback, grant/revoke/query APIs |
+| `permissions.PermissionedWallet` | Originator-aware wrapper around `Wallet` enforcing permission checks on action creation/signing/abortion, basket operations, labels, certificate operations and key revelation |
+| `permissions.originator` | Strict originator validation/normalization: DNS hostname, optional port stripped, lowercase; rejects schemes, paths, credentials, IP literals and empty values |
 | `services.WalletServices` | Vtable interface for blockchain network services |
 | `services.OneSatServices` | 1Sat API integration: Chaintracks, Arcade, BEEF, TXO (1Sat or WhatsOnChain backend) |
 | `services.ChaintracksClient` | Block header and chain height queries |
@@ -408,6 +412,68 @@ try daemon.run();
 ```
 
 Each pass runs the Go-parity tasks: check for merkle proofs (mined txs -> completed), broadcast waiting transactions (attempt-capped), fail abandoned ones, and re-check 'unfail' rows queued by `listFailedActions(unfail=true)`.
+
+### Permissions (per-app access control)
+
+`PermissionsManager` implements the TypeScript `WalletPermissionsManager` authorization model for a Zig wallet host: permissions are scoped to a normalized originator hostname, and the admin originator bypasses checks. Wrap a `Wallet` in `PermissionedWallet` so every call carries an originator and is checked before reaching storage. Existing `Wallet` methods are unchanged and remain usable without permissions when the host does not need per-app control.
+
+```zig
+const std = @import("std");
+const wtb = @import("zig-wallet-toolbox");
+const permissions = wtb.permissions;
+
+// Host approval callback. Returning .allow authorizes one call; persist a
+// grant for future calls with manager.grantFromRequest(request, expiry) or a
+// grant* API when the user chooses "always allow". Returning .deny fails
+// closed with error.PermissionDenied.
+fn approve(
+    _: ?*anyopaque,
+    manager: *permissions.PermissionsManager,
+    request: *const permissions.PermissionRequest,
+) anyerror!permissions.Decision {
+    std.log.info("permission requested: {s}", .{@tagName(request.*)});
+    _ = manager;
+    return .allow; // or .deny
+}
+
+var manager = try permissions.PermissionsManager.init(allocator, "admin.example.com", .{
+    .approver = .{ .callback = approve },
+    // Optional: whitelist counterparties/protocols, disable specific checks,
+    // use .always_prompt for spending, inject a clock for tests...
+});
+defer manager.deinit();
+
+// Persistent (in-memory) grants; expiry 0 = never, or Unix seconds.
+try manager.grantBasket("app.example.com", "payments", 0);
+try manager.grantProtocol("app.example.com", false, 2, "payments", "self", 0);
+try manager.grantLabel("app.example.com", "invoice", 0);
+try manager.grantSpending("app.example.com", 50_000, 0);
+
+var guarded = permissions.PermissionedWallet.init(&wallet, &manager);
+defer guarded.deinit();
+
+// Missing grants invoke the approver; reserved names (default/admin*/spec-op
+// basket, admin*/p * labels, admin* protocols) are admin-only; security level
+// 0 protocols are open.
+const created = try guarded.createAction("app.example.com", .{
+    .description = "Invoice payment",
+    .outputs = &.{.{
+        .locking_script = "76a914...88ac",
+        .satoshis = 1000,
+        .basket = "payments",
+    }},
+    .labels = &.{"invoice"},
+});
+defer created.deinit(allocator);
+```
+
+Key behaviors:
+
+- **Originators** are hostnames only: scheme, path, credentials, IP literals and empty values are rejected (`InvalidOriginator` / `OriginatorRequired`), case is lowercased and the port is ignored.
+- **Scopes**: protocol grants match originator + privileged flag + security level + protocol name + counterparty (level 1 clears counterparty; level 0 is open); certificate grants match originator + privileged flag + verifier + cert type and require requested fields to be a subset of granted fields; basket, label and spending grants are per-originator. Basket `default`, `admin*` and the spec-op basket, labels `admin*` and `p *`, and protocols `admin*` are admin-only for non-admin originators.
+- **Expiry/renewal**: expired grants fail with `PermissionExpired` when consent is disabled, or trigger the approver with `renewal = true`; `listGrants`/`pruneExpired` drop expired entries. `grantSpending` replaces the allowance and resets the spent counter; `always_prompt` spending mode never reads or writes a standing allowance.
+- **Pending actions**: `PermissionedWallet` records the originator that created each pending action; another originator cannot sign or abort it (the admin originator may).
+- **v1 limits**: grants live in process memory (no persistence across restarts), and on-chain permission tokens / manifest delegation / calendar-month spending budgets are not implemented yet (see `ROADMAP.md`).
 
 ## Development
 

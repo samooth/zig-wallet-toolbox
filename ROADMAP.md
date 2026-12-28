@@ -93,7 +93,7 @@ Implementation progress toward parity with [go-wallet-toolbox](https://github.co
 - [x] Exchange rate service (fiat conversion): WhatsOnChain `/v1/bsv/{network}/exchangerate`, exposed as BRC-100 `getFiatExchangeRate` / `getFiatAmount`
 - [x] Script hash history (`getScriptHashHistory`): WhatsOnChain confirmed (paged) + unconfirmed history, exposed through `WalletServices`
 - [x] BRC-29 payment address templates (`services.brc29`: sender/recipient key derivation + P2PKH script)
-- [ ] WhatsOnChain integration (alternative to 1Sat TXO)
+- [x] WhatsOnChain integration as an alternative TXO backend (`services.WocTxoClient`, selectable via `OneSatServices.setTxoBackend(.whats_on_chain)`; note the WOC tx document does not expose per-output spend status, so confirmed outpoints are reported not-UTXO and documented)
 
 ## Infrastructure
 
@@ -101,7 +101,8 @@ Implementation progress toward parity with [go-wallet-toolbox](https://github.co
 - [x] Pluggable randomizer interface for deterministic testing (`random.Randomizer`, `SeededRandom`, test override honored by every `util.randomBytes` consumer)
 - [ ] OpenTelemetry tracing
 - [x] Structured logging beyond `std.log.scoped` (`logging.scoped(.scope)` with key=value fields; adopted across wallet, storage, server and services)
-- [ ] Permissions manager (per-app, per-protocol access control)
+- [x] Permissions manager v1 (per-app, per-protocol/basket/certificate/label/spending access control with normalized originators, expiry, admin bypass, reserved-name protection, approval callback, grant/revoke/list APIs and originator-aware `PermissionedWallet` wrapper; in-memory grants)
+- [ ] Permissions v2: persistent / on-chain PushDrop permission tokens, manifest delegation and calendar-month spending budgets
 - [x] Mock HTTP server for offline service tests (`tests/mock_http_server.zig`; chaintracks/txo/beef/arcade covered under `testing.allocator`)
-- [x] CI workflow (GitHub Actions; Zig 0.16.0 + 0.17 master, both required)
+- [x] CI workflow (GitHub Actions; Zig 0.16.0 and 0.17.0 required, Zig master nightly non-blocking)
 - [x] Examples directory (`examples/wallet_demo.zig`, run with `zig build example`)

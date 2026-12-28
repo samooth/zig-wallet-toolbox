@@ -10,4 +10,5 @@ comptime {
     _ = @import("services_offline_test.zig");
     _ = @import("certificates_test.zig");
     _ = @import("random_test.zig");
+    _ = @import("permissions_test.zig");
 }
