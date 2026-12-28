@@ -1041,7 +1041,7 @@ export fn bsvwallet_inscribe_remote(
     const content_slice = content[0..content_len];
     const ct_slice = content_type[0..ct_len];
 
-    var script_buf: std.ArrayListUnmanaged(u8) = .empty;
+    var script_buf: std.ArrayList(u8) = .empty;
     defer script_buf.deinit(alloc);
 
     // Append P2PKH prefix
